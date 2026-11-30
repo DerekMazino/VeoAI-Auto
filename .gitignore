@@ -1,0 +1,36 @@
+# Python & Virtual Environments
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.installed.cfg
+*.egg
+build/
+dist/
+
+# Testing & Caches
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Environment & Secrets / Account Pools
+.env
+.env.*
+!.env.example
+.veoai/
+accounts_pool.json
+api_keys_pool.json
+credits_history.jsonl
+*.pem
+*.key
+
+# Local Scratch & Generated Media Artifacts
+pruebas/
+*.log
+.DS_Store
+Thumbs.db

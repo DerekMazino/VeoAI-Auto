@@ -1,0 +1,1113 @@
+"""Implementación del adaptador Google Flow usando Playwright y perfiles persistentes."""
+
+from __future__ import annotations
+
+import atexit
+import os
+import signal
+import subprocess
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from veoai_auto.core.errors import FlowExecutionError
+from veoai_auto.core.models import AccountRecord
+from veoai_auto.flow.adapter import (
+    FlowAuthRequiredError,
+    FlowQuotaExhaustedError,
+    FlowRateLimitError,
+    FlowResult,
+    ImageRequest,
+    MusicRequest,
+    VideoRequest,
+)
+from veoai_auto.flow.selectors import (
+    AUTH_URL_PATTERNS,
+    AVATAR_BUTTON_SELECTORS,
+    CREDITS_REGEX,
+    DOWNLOAD_BUTTON_SELECTORS,
+    FILE_INPUT_SELECTOR,
+    FLOW_HOME_URL,
+    FLOW_MUSIC_URL,
+    GENERATE_BUTTON_SELECTORS,
+    MUSIC_PROMPT_SELECTORS,
+    MUSIC_SUBMIT_SELECTORS,
+    NEW_PROJECT_BUTTON_SELECTORS,
+    OVERLAY_CLOSE_SELECTORS,
+    PROMPT_COST_REGEX,
+    PROMPT_INPUT_SELECTORS,
+    QUOTA_EXHAUSTED_PATTERNS,
+    RATE_LIMIT_PATTERNS,
+    SETTINGS_PILL_SELECTORS,
+    UPLOAD_MEDIA_SELECTORS,
+)
+
+
+def _import_playwright() -> Any:
+    try:
+        from playwright.sync_api import sync_playwright
+
+        return sync_playwright
+    except ImportError as exc:
+        raise FlowExecutionError(
+            "Playwright no está instalado. Ejecuta: pip install '.[flow]' && playwright install chromium"
+        ) from exc
+
+
+class PlaywrightFlowSession:
+    """Sesión persistente de navegador para una cuenta de Google Flow."""
+
+    def __init__(
+        self,
+        account: AccountRecord,
+        playwright_ctx: Any,
+        browser_ctx: Any,
+        poll_interval: float = 5.0,
+        video_timeout: float = 300.0,
+        image_timeout: float = 90.0,
+        keep_projects: bool = False,
+    ) -> None:
+        self.account = account
+        self._pw = playwright_ctx
+        self._context = browser_ctx
+        self._poll_interval = poll_interval
+        self._video_timeout = video_timeout
+        self._image_timeout = image_timeout
+        self._keep_projects = keep_projects
+        self._page = browser_ctx.pages[0] if browser_ctx.pages else browser_ctx.new_page()
+
+    def _ensure_flow_ready(self, force_new: bool = False) -> Optional[str]:
+        if force_new or "flow.google.com" not in self._page.url:
+            if force_new and "/project/" in self._page.url:
+                self._page.goto(FLOW_HOME_URL, wait_until="domcontentloaded", timeout=45_000)
+                self._page.wait_for_timeout(2_500)
+            elif "flow.google.com" not in self._page.url:
+                self._page.goto(FLOW_HOME_URL, wait_until="domcontentloaded", timeout=45_000)
+                self._page.wait_for_timeout(3_000)
+        self._check_page_errors()
+
+        if force_new or "/project/" not in self._page.url:
+            self._dismiss_overlays()
+            new_btn = self._find_first_locator(NEW_PROJECT_BUTTON_SELECTORS, timeout_ms=5_000)
+            if new_btn is not None:
+                new_btn.click()
+                self._page.wait_for_url("**/project/**", timeout=30_000)
+                self._page.wait_for_timeout(2_500)
+            self._check_page_errors()
+        return self._page.url if "/project/" in self._page.url else None
+
+    def _delete_current_project(self, project_url: Optional[str] = None) -> None:
+        """Elimina de forma best-effort el proyecto temporal en Flow tras descargar el resultado."""
+        if self._keep_projects:
+            return
+        target_url = project_url or self._page.url
+        if "/project/" not in target_url:
+            return
+        try:
+            self._dismiss_overlays()
+            if self._page.url != target_url and "/project/" not in self._page.url:
+                self._page.goto(target_url, wait_until="domcontentloaded", timeout=30_000)
+                self._page.wait_for_timeout(1_500)
+            more_btn = self._find_first_locator(
+                (
+                    "button[aria-label*='Más opciones del proyecto' i]",
+                    "button[aria-label*='More project options' i]",
+                ),
+                timeout_ms=3_000,
+            )
+            if more_btn is None:
+                return
+            more_btn.click(timeout=3_000)
+            self._page.wait_for_timeout(500)
+            del_item = self._find_first_locator(
+                (
+                    ".cdk-overlay-container [role='menuitem']:has-text('Eliminar')",
+                    ".cdk-overlay-container [role='menuitem']:has-text('Delete')",
+                    ".cdk-overlay-container button:has-text('Eliminar')",
+                    ".cdk-overlay-container button:has-text('Delete')",
+                ),
+                timeout_ms=2_500,
+            )
+            if del_item is None:
+                self._dismiss_overlays()
+                return
+            del_item.click(timeout=3_000)
+            self._page.wait_for_timeout(600)
+            confirm_btn = self._find_first_locator(
+                (
+                    ".cdk-overlay-container button:has-text('Eliminar')",
+                    ".cdk-overlay-container button:has-text('Delete')",
+                    ".cdk-overlay-container button:has-text('Confirmar')",
+                    ".cdk-overlay-container button:has-text('Confirm')",
+                ),
+                timeout_ms=2_000,
+            )
+            if confirm_btn is not None:
+                confirm_btn.click(timeout=3_000)
+                self._page.wait_for_timeout(1_000)
+        except Exception:
+            pass
+
+    def _check_page_errors(self) -> None:
+        current_url = self._page.url
+        if any(pat in current_url for pat in AUTH_URL_PATTERNS):
+            raise FlowAuthRequiredError(
+                f"La cuenta '{self.account.account_id}' requiere inicio de sesión en Google."
+            )
+
+        body_text = (self._page.inner_text("body") or "").lower()
+        if any(pat in body_text for pat in QUOTA_EXHAUSTED_PATTERNS):
+            raise FlowQuotaExhaustedError(
+                f"La cuenta '{self.account.account_id}' agotó sus créditos en Google Flow."
+            )
+        if any(pat in body_text for pat in RATE_LIMIT_PATTERNS):
+            raise FlowRateLimitError(
+                f"Límite de tasa detectado en Google Flow para '{self.account.account_id}'.",
+                retry_after_seconds=60,
+            )
+
+    @staticmethod
+    def _parse_credits_text(text: str) -> Optional[int]:
+        match = CREDITS_REGEX.search(text or "")
+        if not match:
+            return None
+        digits = match.group(1).replace(".", "").replace(",", "")
+        return int(digits) if digits.isdigit() else None
+
+    def _close_overlay(self) -> None:
+        close_btn = self._find_first_locator(OVERLAY_CLOSE_SELECTORS, timeout_ms=2_000)
+        if close_btn is not None:
+            close_btn.click()
+            self._page.wait_for_timeout(400)
+            return
+        try:
+            backdrop = self._page.locator(".cdk-overlay-backdrop-showing").first
+            if backdrop.is_visible(timeout=500):
+                backdrop.click(position={"x": 5, "y": 5})
+                self._page.wait_for_timeout(400)
+        except Exception:
+            pass
+
+    def _accept_upload_rights_modal(self) -> bool:
+        """Acepta modales únicos de derechos o bienvenida ('Acepto', 'I agree', 'Entendido') si aparecen."""
+        consent_selectors = (
+            ".cdk-overlay-container button:has-text('Acepto')",
+            ".cdk-overlay-container button:has-text('I agree')",
+            ".cdk-overlay-container button:has-text('Agree')",
+            ".cdk-overlay-container button:has-text('Accept')",
+            ".cdk-overlay-container button:has-text('Entendido')",
+            ".cdk-overlay-container button:has-text('Got it')",
+            ".cdk-overlay-container button:has-text('Continuar')",
+            ".cdk-overlay-container button:has-text('Empezar')",
+            ".cdk-overlay-container button:has-text('Get started')",
+        )
+        btn = self._find_first_locator(consent_selectors, timeout_ms=1_000)
+        if btn is not None:
+            btn.click()
+            self._page.wait_for_timeout(1_000)
+            return True
+        return False
+
+    def _ensure_flow_agent_off(self) -> None:
+        """Desactiva el interruptor 'Agente de Flow' / 'Flow Agent' si está activo."""
+        agent_on_selectors = (
+            "button[aria-label*='Agente de Flow' i][aria-pressed='true']",
+            "button[aria-label*='Flow Agent' i][aria-pressed='true']",
+        )
+        btn = self._find_first_locator(agent_on_selectors, timeout_ms=800)
+        if btn is not None:
+            btn.click()
+            self._page.wait_for_timeout(500)
+
+    def _dismiss_overlays(self) -> None:
+        """Cierra cualquier modal, menú o backdrop Angular CDK que bloquee el compositor."""
+        for _ in range(3):
+            try:
+                backdrop = self._page.locator(".cdk-overlay-backdrop-showing").first
+                if not backdrop.is_visible(timeout=300):
+                    return
+            except Exception:
+                return
+            if self._accept_upload_rights_modal():
+                continue
+            self._page.keyboard.press("Escape")
+            self._page.wait_for_timeout(300)
+            try:
+                if self._page.locator(".cdk-overlay-backdrop-showing").first.is_visible(timeout=200):
+                    self._close_overlay()
+            except Exception:
+                pass
+
+    def sync_credits(self) -> Optional[int]:
+        """Lee el saldo real de créditos desde el menú del avatar en Google Flow."""
+        if "flow.google.com" not in self._page.url:
+            self._page.goto(FLOW_HOME_URL, wait_until="domcontentloaded", timeout=45_000)
+            self._page.wait_for_timeout(3_000)
+        self._check_page_errors()
+
+        body_text = self._page.inner_text("body") or ""
+        direct = self._parse_credits_text(body_text)
+        if direct is not None:
+            return direct
+
+        avatar = self._find_first_locator(AVATAR_BUTTON_SELECTORS, timeout_ms=4_000)
+        if avatar is None:
+            return None
+
+        avatar.click()
+        self._page.wait_for_timeout(1_200)
+        try:
+            overlay_text = self._page.locator(".cdk-overlay-container").inner_text() or ""
+            return self._parse_credits_text(overlay_text)
+        finally:
+            self._close_overlay()
+
+    def _read_prompt_cost(self, gen_btn: Any) -> Optional[int]:
+        """Lee el costo en créditos mostrado por Flow antes de ejecutar el prompt."""
+        try:
+            btn_text = (gen_btn.inner_text() or "").strip()
+            m = PROMPT_COST_REGEX.search(btn_text)
+            if m:
+                return int(m.group(1))
+            parent_text = (gen_btn.locator("..").inner_text() or "").strip()
+            cost_match = CREDITS_REGEX.search(parent_text)
+            if cost_match:
+                return int(cost_match.group(1).replace(".", "").replace(",", ""))
+        except Exception:
+            pass
+        return None
+
+    def _find_first_locator(self, selectors: tuple[str, ...], timeout_ms: int = 10_000) -> Any:
+        for sel in selectors:
+            loc = self._page.locator(sel).first
+            try:
+                if loc.is_visible(timeout=timeout_ms):
+                    return loc
+            except Exception:
+                continue
+        return None
+
+    def _clear_prompt_attachments(self) -> None:
+        """Limpia chips de imágenes adjuntas de la escena anterior en el compositor."""
+        try:
+            prompt_box = self._find_first_locator(PROMPT_INPUT_SELECTORS, timeout_ms=2_000)
+            if prompt_box is None:
+                return
+            composer = prompt_box.locator("xpath=ancestor::div[contains(@class,'prompt') or .//button[contains(.,'arrow_forward')]]").first
+            close_chips = composer.locator("button:has-text('close'), button[aria-label*='remove' i], button[aria-label*='eliminar' i]")
+            count = close_chips.count()
+            for _ in range(min(count, 10)):
+                btn = close_chips.first
+                if btn.is_visible(timeout=500):
+                    btn.click()
+                    self._page.wait_for_timeout(200)
+        except Exception:
+            pass
+
+    def _upload_files(self, files: List[Path]) -> None:
+        self._clear_prompt_attachments()
+        if not files:
+            return
+        resolved_list = [str(p.expanduser().resolve()) for p in files]
+        file_input = self._page.locator(FILE_INPUT_SELECTOR).first
+        try:
+            if file_input.count() > 0:
+                file_input.set_input_files(resolved_list)
+                self._page.wait_for_timeout(1_500)
+                self._accept_upload_rights_modal()
+                return
+        except Exception:
+            pass
+
+        for single_file in resolved_list:
+            self._dismiss_overlays()
+            self._page.wait_for_timeout(400)
+            add_btn = self._find_first_locator(
+                (
+                    "button.add-menu-trigger",
+                    "button[aria-label*='ingredientes' i]",
+                    "button[aria-label*='ingredients' i]",
+                ),
+                timeout_ms=3_000,
+            )
+            if add_btn is None:
+                add_btns = [
+                    b for b in self._page.locator("button:has-text('add')").all() if b.is_visible()
+                ]
+                if not add_btns:
+                    raise FlowExecutionError(
+                        "No se encontró el botón '+' para adjuntar imágenes en Flow."
+                    )
+                add_btn = add_btns[-1]
+            add_btn.click()
+            self._page.wait_for_timeout(600)
+
+            upload_btn = self._find_first_locator(UPLOAD_MEDIA_SELECTORS, timeout_ms=4_000)
+            if upload_btn is None:
+                raise FlowExecutionError(
+                    "No se encontró la opción 'Subir archivo multimedia' en Flow."
+                )
+
+            with self._page.expect_file_chooser(timeout=15_000) as fc_info:
+                upload_btn.click()
+            fc_info.value.set_files([single_file])
+            self._page.wait_for_timeout(800)
+            self._accept_upload_rights_modal()
+
+            # Esperar a que termine de subir y confirmar "Añadir a petición"
+            for _ in range(40):
+                overlay_text = (
+                    self._page.locator(".cdk-overlay-container").inner_text() or ""
+                ).lower()
+                if "subiendo" not in overlay_text and "uploading" not in overlay_text:
+                    break
+                self._page.wait_for_timeout(500)
+
+            add_to_prompt = self._find_first_locator(
+                (
+                    ".cdk-overlay-container button:has-text('Añadir a petición')",
+                    ".cdk-overlay-container button:has-text('Add to prompt')",
+                ),
+                timeout_ms=5_000,
+            )
+            if add_to_prompt is not None:
+                add_to_prompt.click()
+                self._page.wait_for_timeout(1_000)
+
+            # Asegurar que no quede backdrop bloqueando el editor
+            try:
+                if self._page.locator(".cdk-overlay-backdrop-showing").count() > 0:
+                    self._page.keyboard.press("Escape")
+                    self._page.wait_for_timeout(500)
+            except Exception:
+                pass
+
+    def _configure_settings(
+        self,
+        media_kind: str,
+        ratio_value: str,
+        variations: int = 1,
+        model_name: Optional[str] = None,
+    ) -> None:
+        self._dismiss_overlays()
+        self._ensure_flow_agent_off()
+        pill = self._find_first_locator(SETTINGS_PILL_SELECTORS, timeout_ms=4_000)
+        if pill is None:
+            return
+        pill.click(timeout=4_000)
+        self._page.wait_for_timeout(600)
+
+        kind_selectors = (
+            (".cdk-overlay-container button:has-text('Imagen')", ".cdk-overlay-container button:has-text('Image')", "button:has-text('Imagen')", "button:has-text('Image')")
+            if media_kind == "image"
+            else (".cdk-overlay-container button:has-text('Vídeo')", ".cdk-overlay-container button:has-text('Video')", "button:has-text('Vídeo')", "button:has-text('Video')")
+        )
+        kind_btn = self._find_first_locator(kind_selectors, timeout_ms=2_000)
+        if kind_btn is not None:
+            try:
+                kind_btn.click(timeout=3_000)
+                self._page.wait_for_timeout(400)
+            except Exception:
+                pass
+
+        if model_name:
+            model_dd = self._page.locator(
+                ".cdk-overlay-container button:has-text('Omni'), "
+                ".cdk-overlay-container button:has-text('Veo 3'), "
+                ".cdk-overlay-container button:has-text('Nano Banana')"
+            ).last
+            try:
+                if model_dd.is_visible(timeout=2_000):
+                    current_label = (model_dd.inner_text() or "").strip()
+                    if model_name.lower() not in current_label.lower():
+                        model_dd.click(timeout=3_000)
+                        self._page.wait_for_timeout(500)
+                        opt = self._page.locator(
+                            f".cdk-overlay-container [role='menuitem']:has-text('{model_name}'), "
+                            f".cdk-overlay-container [role='option']:has-text('{model_name}'), "
+                            f".cdk-overlay-container button:has-text('{model_name}')"
+                        ).last
+                        if opt.is_visible(timeout=2_000):
+                            opt.click(timeout=3_000)
+                            self._page.wait_for_timeout(400)
+            except Exception:
+                pass
+
+        ar_btn = self._page.locator(
+            f".cdk-overlay-container button:has-text('{ratio_value}')"
+        ).first
+        try:
+            if ar_btn.is_visible(timeout=2_000):
+                ar_btn.click(timeout=3_000)
+        except Exception:
+            pass
+
+        var_btn = self._page.locator(
+            f".cdk-overlay-container button:has-text('x{variations}')"
+        ).first
+        try:
+            if var_btn.is_visible(timeout=2_000):
+                var_btn.click(timeout=3_000)
+        except Exception:
+            pass
+
+        self._dismiss_overlays()
+
+    def _try_download_image_card(self, media_url: str, output_path: Path) -> bool:
+        """Descarga la imagen en resolución completa desde el menú de la tarjeta específica."""
+        try:
+            img_loc = self._page.locator(f"img[src='{media_url}']").first
+            if img_loc.count() == 0:
+                return False
+            img_loc.scroll_into_view_if_needed()
+            self._page.wait_for_timeout(300)
+
+            card = img_loc.locator("xpath=ancestor::*[.//button[contains(.,'more_vert')]][1]")
+            if card.count() > 0:
+                card.hover()
+                self._page.wait_for_timeout(400)
+                more_btn = card.locator("button:has-text('more_vert')").first
+                if more_btn.is_visible(timeout=2_000):
+                    more_btn.click()
+                    self._page.wait_for_timeout(500)
+                    dl_item = self._find_first_locator(
+                        (
+                            ".cdk-overlay-container button:has-text('Descargar')",
+                            ".cdk-overlay-container button:has-text('Download')",
+                            ".cdk-overlay-container [role='menuitem']:has-text('Descargar')",
+                            ".cdk-overlay-container [role='menuitem']:has-text('Download')",
+                        ),
+                        timeout_ms=2_000,
+                    )
+                    if dl_item is not None:
+                        for tier_selectors, tier_timeout in (
+                            (
+                                (
+                                    ".cdk-overlay-container [role='menuitem']:has-text('2K')",
+                                    ".cdk-overlay-container button:has-text('2K')",
+                                ),
+                                35_000,
+                            ),
+                            (
+                                (
+                                    ".cdk-overlay-container [role='menuitem']:has-text('1K')",
+                                    ".cdk-overlay-container button:has-text('1K')",
+                                    ".cdk-overlay-container [role='menuitem']:has-text('Tamaño original')",
+                                    ".cdk-overlay-container [role='menuitem']:has-text('Original size')",
+                                ),
+                                25_000,
+                            ),
+                        ):
+                            try:
+                                if not dl_item.is_visible(timeout=1_000):
+                                    self._close_overlay()
+                                    card.hover()
+                                    self._page.wait_for_timeout(300)
+                                    more_btn.click()
+                                    self._page.wait_for_timeout(500)
+                                    dl_item = self._find_first_locator(
+                                        (
+                                            ".cdk-overlay-container button:has-text('Descargar')",
+                                            ".cdk-overlay-container button:has-text('Download')",
+                                            ".cdk-overlay-container [role='menuitem']:has-text('Descargar')",
+                                            ".cdk-overlay-container [role='menuitem']:has-text('Download')",
+                                        ),
+                                        timeout_ms=2_000,
+                                    )
+                                    if dl_item is None:
+                                        break
+                                dl_item.hover()
+                                self._page.wait_for_timeout(500)
+                                res_opt = self._find_first_locator(tier_selectors, timeout_ms=1_500)
+                                if res_opt is None:
+                                    dl_item.click()
+                                    self._page.wait_for_timeout(600)
+                                    res_opt = self._find_first_locator(tier_selectors, timeout_ms=1_500)
+                                if res_opt is None:
+                                    continue
+                                with self._page.expect_download(timeout=tier_timeout) as dl_info:
+                                    res_opt.click()
+                                dl_info.value.save_as(str(output_path))
+                                self._close_overlay()
+                                if output_path.exists() and output_path.stat().st_size > 0:
+                                    return True
+                            except Exception:
+                                self._close_overlay()
+                                continue
+                    self._close_overlay()
+
+            # Respaldo: abrir vista detalle de la imagen específica y pulsar download
+            img_loc.click()
+            self._page.wait_for_timeout(1_000)
+            detail_dl = self._find_first_locator(
+                (
+                    "button:has-text('download')",
+                    "button[aria-label*='download' i]",
+                    "button[aria-label*='descargar' i]",
+                ),
+                timeout_ms=2_500,
+            )
+            if detail_dl is not None:
+                with self._page.expect_download(timeout=60_000) as dl_info:
+                    detail_dl.click()
+                dl_info.value.save_as(str(output_path))
+                back_btn = self._page.locator("button:has-text('arrow_back')").first
+                if back_btn.is_visible(timeout=1_500):
+                    back_btn.click()
+                    self._page.wait_for_timeout(500)
+                return output_path.exists() and output_path.stat().st_size > 0
+        except Exception:
+            self._close_overlay()
+            try:
+                back_btn = self._page.locator("button:has-text('arrow_back')").first
+                if back_btn.is_visible(timeout=1_000):
+                    back_btn.click()
+                    self._page.wait_for_timeout(400)
+            except Exception:
+                pass
+        return False
+
+    def _try_download_video_card(
+        self, video_url: str, output_path: Path, resolution: str
+    ) -> bool:
+        """Descarga el video en resolución mejorada (1080p/4K) desde el menú de la tarjeta."""
+        if resolution == "720p":
+            return False
+        target_label = "4K" if resolution.lower() == "4k" else "1080p"
+        try:
+            vid_loc = self._page.locator(
+                f"video[src='{video_url}'], video:has(source[src='{video_url}'])"
+            ).first
+            if vid_loc.count() == 0:
+                return False
+            card = vid_loc.locator("xpath=ancestor::*[.//button[contains(.,'more_vert')]][1]")
+            if card.count() == 0:
+                return False
+            card.hover()
+            self._page.wait_for_timeout(400)
+            more_btn = card.locator("button:has-text('more_vert')").first
+            if not more_btn.is_visible(timeout=2_000):
+                return False
+            more_btn.click()
+            self._page.wait_for_timeout(500)
+            dl_item = self._find_first_locator(
+                (
+                    ".cdk-overlay-container button:has-text('Descargar')",
+                    ".cdk-overlay-container button:has-text('Download')",
+                    ".cdk-overlay-container [role='menuitem']:has-text('Descargar')",
+                    ".cdk-overlay-container [role='menuitem']:has-text('Download')",
+                ),
+                timeout_ms=2_000,
+            )
+            if dl_item is None:
+                self._close_overlay()
+                return False
+            dl_item.hover()
+            self._page.wait_for_timeout(500)
+            res_opt = self._find_first_locator(
+                (
+                    f".cdk-overlay-container [role='menuitem']:has-text('{target_label}')",
+                    f".cdk-overlay-container button:has-text('{target_label}')",
+                ),
+                timeout_ms=1_500,
+            )
+            if res_opt is None:
+                dl_item.click()
+                self._page.wait_for_timeout(600)
+                res_opt = self._find_first_locator(
+                    (
+                        f".cdk-overlay-container [role='menuitem']:has-text('{target_label}')",
+                        f".cdk-overlay-container button:has-text('{target_label}')",
+                    ),
+                    timeout_ms=1_500,
+                )
+            if res_opt is None:
+                self._close_overlay()
+                return False
+            with self._page.expect_download(timeout=90_000) as dl_info:
+                res_opt.click()
+            dl_info.value.save_as(str(output_path))
+            self._close_overlay()
+            return output_path.exists() and output_path.stat().st_size > 0
+        except Exception:
+            self._close_overlay()
+            return False
+
+    def _trigger_generation_and_download(
+        self,
+        prompt: str,
+        output_path: Path,
+        timeout_seconds: float,
+        media_kind: str = "image",
+        video_resolution: str = "1080p",
+    ) -> FlowResult:
+        prompt_box = self._find_first_locator(PROMPT_INPUT_SELECTORS)
+        if prompt_box is None:
+            raise FlowExecutionError(
+                "No se encontró el campo de prompt en la interfaz de Google Flow."
+            )
+
+        media_selector = (
+            "video[src], video source[src]"
+            if media_kind == "video"
+            else "img[src]"
+        )
+
+        def _collect_gallery_srcs() -> List[str]:
+            if media_kind == "video":
+                return (
+                    self._page.eval_on_selector_all(
+                        media_selector,
+                        """els => els
+                            .filter(e => !e.closest('.cdk-overlay-container'))
+                            .map(e => e.getAttribute('src'))
+                            .filter(Boolean)""",
+                    )
+                    or []
+                )
+            return (
+                self._page.eval_on_selector_all(
+                    media_selector,
+                    """els => els
+                        .filter(e =>
+                            !e.closest('.cdk-overlay-container') &&
+                            !e.closest('button') &&
+                            !e.closest('[contenteditable]') &&
+                            e.complete &&
+                            e.naturalWidth >= 256
+                        )
+                        .map(e => e.getAttribute('src'))
+                        .filter(Boolean)""",
+                )
+                or []
+            )
+
+        existing_media_srcs = set(_collect_gallery_srcs())
+        existing_play_imgs = set(
+            self._page.eval_on_selector_all(
+                "img[src]",
+                """els => els
+                    .filter(e => {
+                        const card = e.closest('div, li, article');
+                        return card && card.innerText && card.innerText.includes('play_circle');
+                    })
+                    .map(e => e.getAttribute('src'))
+                    .filter(Boolean)""",
+            )
+            or []
+        )
+
+        self._dismiss_overlays()
+        prompt_box.click()
+        prompt_box.fill(prompt)
+        self._page.wait_for_timeout(300)
+
+        gen_btn = self._find_first_locator(GENERATE_BUTTON_SELECTORS)
+        if gen_btn is None:
+            raise FlowExecutionError(
+                "No se encontró el botón de generar en Google Flow."
+            )
+        existing_retry_count = self._page.locator(
+            "button:has-text('Reintentar'), button:has-text('Retry')"
+        ).count()
+        credits_before = self.sync_credits()
+        expected_cost = self._read_prompt_cost(gen_btn)
+        gen_btn.click()
+        self._page.wait_for_timeout(2_500)
+
+        deadline = time.monotonic() + timeout_seconds
+        new_media_url: Optional[str] = None
+        flow_error_retries = 0
+
+        while time.monotonic() < deadline:
+            self._check_page_errors()
+
+            retry_loc = self._page.locator(
+                "button:has-text('Reintentar'), button:has-text('Retry')"
+            )
+            current_retry_count = retry_loc.count()
+            if current_retry_count > existing_retry_count:
+                if flow_error_retries < 2:
+                    flow_error_retries += 1
+                    try:
+                        retry_loc.last.click()
+                    except Exception:
+                        pass
+                    self._page.wait_for_timeout(2_500)
+                    continue
+                raise FlowExecutionError(
+                    "Google Flow devolvió un error transitorio de generación tras 2 reintentos."
+                )
+
+            if media_kind == "video":
+                # En Flow, las tarjetas de video terminadas muestran `play_circle` y montan `<video>` al hacer hover
+                play_cards = self._page.locator("button:has-text('play_circle')").all()
+                for play_btn in play_cards:
+                    try:
+                        card = play_btn.locator("xpath=ancestor::*[.//img][1]")
+                        card_img = card.locator("img[src]").first
+                        img_src = card_img.get_attribute("src") if card_img.count() > 0 else None
+                        if img_src and img_src not in existing_play_imgs:
+                            card.hover()
+                            self._page.wait_for_timeout(800)
+                            break
+                    except Exception:
+                        continue
+
+            for src in _collect_gallery_srcs():
+                if src not in existing_media_srcs and (
+                    src.startswith("http") or src.startswith("blob:") or src.startswith("data:")
+                ):
+                    if media_kind == "image" and (
+                        "avatar" in src
+                        or "icon" in src
+                        or "lh3.googleusercontent.com/a/" in src
+                        or "googleusercontent.com/ogw/" in src
+                    ):
+                        continue
+                    new_media_url = src
+                    break
+            if new_media_url is not None:
+                break
+            time.sleep(self._poll_interval)
+
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        if new_media_url is None:
+            raise FlowExecutionError(
+                f"Tiempo de espera agotado ({timeout_seconds}s) esperando descarga en Google Flow."
+            )
+
+        if media_kind == "image" and self._try_download_image_card(new_media_url, output_path):
+            pass
+        elif media_kind == "video" and self._try_download_video_card(
+            new_media_url, output_path, video_resolution
+        ):
+            pass
+        else:
+            resp = self._context.request.get(new_media_url, timeout=60_000)
+            if not resp.ok:
+                raise FlowExecutionError(
+                    f"No se pudo descargar el archivo generado ({resp.status})."
+                )
+            output_path.write_bytes(resp.body())
+
+        credits_after = self.sync_credits()
+        credits_spent: Optional[int] = None
+        if credits_before is not None and credits_after is not None and credits_after < credits_before:
+            credits_spent = credits_before - credits_after
+        elif expected_cost is not None:
+            credits_spent = expected_cost
+            if credits_before is not None and credits_after == credits_before:
+                credits_after = max(0, credits_before - expected_cost)
+
+        return FlowResult(
+            output_path=output_path,
+            account_id=self.account.account_id,
+            credits_before=credits_before,
+            credits_after=credits_after,
+            credits_spent=credits_spent,
+            variations_saved=[output_path],
+        )
+
+    def generate_image(self, request: ImageRequest) -> FlowResult:
+        """Genera una imagen en Google Flow y la descarga a `request.output_path`."""
+        request.validate_files()
+        project_url = self._ensure_flow_ready(force_new=True)
+        self._configure_settings(
+            media_kind="image",
+            ratio_value=request.aspect_ratio.value,
+            variations=request.variations,
+            model_name=request.model_name or "Nano Banana 2.1",
+        )
+
+        uploads: List[Path] = list(request.reference_images)
+        if request.source_image is not None:
+            uploads.append(request.source_image)
+        self._upload_files(uploads)
+
+        result = self._trigger_generation_and_download(
+            prompt=request.prompt,
+            output_path=request.output_path,
+            timeout_seconds=self._image_timeout,
+            media_kind="image",
+        )
+        if request.output_path.exists() and request.output_path.stat().st_size > 0:
+            self._delete_current_project(project_url)
+        return result
+
+    def generate_video(self, request: VideoRequest) -> FlowResult:
+        """Genera o extiende un video en Google Flow y lo descarga a `request.output_path`."""
+        request.validate_files()
+        project_url = self._ensure_flow_ready(force_new=True)
+        self._configure_settings(
+            media_kind="video",
+            ratio_value=request.aspect_ratio.value,
+            variations=request.variations,
+            model_name=request.resolved_model_name(),
+        )
+
+        uploads: List[Path] = []
+        if request.start_frame is not None:
+            uploads.append(request.start_frame)
+        if request.end_frame is not None:
+            uploads.append(request.end_frame)
+        if request.extend_from_video is not None:
+            uploads.append(request.extend_from_video)
+        self._upload_files(uploads)
+
+        result = self._trigger_generation_and_download(
+            prompt=request.prompt,
+            output_path=request.output_path,
+            timeout_seconds=self._video_timeout,
+            media_kind="video",
+            video_resolution=request.resolution.value,
+        )
+        if request.output_path.exists() and request.output_path.stat().st_size > 0:
+            self._delete_current_project(project_url)
+        return result
+
+    def generate_music(self, request: MusicRequest) -> FlowResult:
+        """Genera música instrumental en Google Flow Music (flowmusic.app) y la descarga."""
+        self._page.goto(FLOW_MUSIC_URL, wait_until="domcontentloaded", timeout=45_000)
+        self._page.wait_for_timeout(3_500)
+
+        login_btn = self._find_first_locator(
+            ("button:has-text('Iniciar sesión')", "button:has-text('Sign in')"),
+            timeout_ms=2_500,
+        )
+        if login_btn is not None:
+            raise FlowAuthRequiredError(
+                f"La cuenta '{self.account.account_id}' requiere iniciar sesión en Flow Music "
+                f"(ejecuta: veoai accounts auth {self.account.account_id} --music)."
+            )
+
+        prompt_box = self._find_first_locator(MUSIC_PROMPT_SELECTORS, timeout_ms=5_000)
+        if prompt_box is None:
+            raise FlowExecutionError(
+                "No se encontró el campo de prompt en Google Flow Music."
+            )
+
+        existing_audio_srcs = set(
+            self._page.eval_on_selector_all(
+                "audio[src], audio source[src]",
+                "els => els.map(e => e.getAttribute('src')).filter(Boolean)",
+            )
+            or []
+        )
+
+        final_prompt = request.prompt
+        if request.instrumental and "instrumental" not in final_prompt.lower():
+            final_prompt = f"{final_prompt}, instrumental only, no vocals"
+
+        self._dismiss_overlays()
+        prompt_box.click()
+        prompt_box.fill(final_prompt)
+        self._page.wait_for_timeout(300)
+
+        submit_btn = self._find_first_locator(MUSIC_SUBMIT_SELECTORS, timeout_ms=2_500)
+        if submit_btn is not None:
+            submit_btn.click()
+        else:
+            self._page.keyboard.press("Enter")
+
+        deadline = time.monotonic() + 180.0
+        new_audio_url: Optional[str] = None
+        download_btn = None
+
+        while time.monotonic() < deadline:
+            current_srcs = (
+                self._page.eval_on_selector_all(
+                    "audio[src], audio source[src]",
+                    "els => els.map(e => e.getAttribute('src')).filter(Boolean)",
+                )
+                or []
+            )
+            for src in current_srcs:
+                if src not in existing_audio_srcs and (
+                    src.startswith("http") or src.startswith("blob:")
+                ):
+                    new_audio_url = src
+                    break
+            if new_audio_url is not None:
+                break
+
+            dl_cand = self._find_first_locator(DOWNLOAD_BUTTON_SELECTORS, timeout_ms=800)
+            if dl_cand is not None:
+                download_btn = dl_cand
+                break
+            time.sleep(self._poll_interval)
+
+        request.output_path.parent.mkdir(parents=True, exist_ok=True)
+        if download_btn is not None:
+            with self._page.expect_download(timeout=30_000) as dl_info:
+                download_btn.click()
+            dl_info.value.save_as(str(request.output_path))
+        elif new_audio_url is not None:
+            resp = self._context.request.get(new_audio_url, timeout=60_000)
+            if not resp.ok:
+                raise FlowExecutionError(
+                    f"No se pudo descargar la pista de Flow Music ({resp.status})."
+                )
+            request.output_path.write_bytes(resp.body())
+        else:
+            raise FlowExecutionError(
+                "Tiempo de espera agotado esperando la pista en Google Flow Music."
+            )
+
+        return FlowResult(
+            output_path=request.output_path,
+            account_id=self.account.account_id,
+            variations_saved=[request.output_path],
+        )
+
+    def close(self) -> None:
+        try:
+            self._context.close()
+        finally:
+            self._pw.stop()
+
+
+def _detect_browser_channel() -> Optional[str]:
+    """Usa Google Chrome instalado si está disponible para evitar bloqueos de login OAuth."""
+    env_channel = os.environ.get("VEOAI_BROWSER_CHANNEL")
+    if env_channel is not None:
+        return env_channel.strip() or None
+    if Path("/Applications/Google Chrome.app").exists():
+        return "chrome"
+    return None
+
+
+def _is_profile_in_use(profile_dir: str) -> bool:
+    """Verifica si existe un proceso activo usando este directorio de perfil."""
+    try:
+        res = subprocess.run(
+            ["pgrep", "-f", profile_dir],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return res.returncode == 0 and bool(res.stdout.strip())
+    except Exception:
+        return False
+
+
+def cleanup_stale_profile_lock(profile_dir: str) -> None:
+    """Elimina locks huérfanos de Chrome si ningún proceso está usando el perfil."""
+    prof = Path(profile_dir)
+    if not prof.exists():
+        return
+    if _is_profile_in_use(str(prof)):
+        return
+    for lock_name in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
+        lock_path = prof / lock_name
+        if lock_path.exists() or lock_path.is_symlink():
+            try:
+                lock_path.unlink()
+            except OSError:
+                pass
+
+
+def _launch_persistent_browser(pw: Any, profile_dir: str, headless: bool) -> Any:
+    """Lanza un contexto persistente compatible con Google Sign-In."""
+    cleanup_stale_profile_lock(profile_dir)
+    channel = _detect_browser_channel()
+    args = [
+        "--disable-blink-features=AutomationControlled",
+        "--mute-audio",
+        "--no-first-run",
+        "--disable-background-networking",
+        "--disable-sync",
+    ]
+    if headless:
+        args.append("--disable-extensions")
+    kwargs: Dict[str, Any] = {
+        "user_data_dir": profile_dir,
+        "headless": headless,
+        "accept_downloads": True,
+        "args": args,
+        "ignore_default_args": ["--enable-automation"],
+    }
+    if channel:
+        kwargs["channel"] = channel
+    return pw.chromium.launch_persistent_context(**kwargs)
+
+
+class PlaywrightFlowAdapter:
+    """Adaptador principal de Playwright con caché de sesión activa para lotes."""
+
+    def __init__(self, headless: bool = True, keep_projects: bool = False) -> None:
+        self.headless = headless
+        self.keep_projects = keep_projects
+        self._sessions: Dict[str, PlaywrightFlowSession] = {}
+        atexit.register(self.close_all)
+        self._register_signal_handlers()
+
+    def _register_signal_handlers(self) -> None:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                prev_handler = signal.getsignal(sig)
+
+                def _handler(signum: int, frame: Any, _prev: Any = prev_handler) -> None:
+                    self.close_all()
+                    if callable(_prev):
+                        _prev(signum, frame)
+                    elif _prev == signal.SIG_DFL:
+                        raise SystemExit(128 + signum)
+
+                signal.signal(sig, _handler)
+            except (ValueError, OSError):
+                # En hilos secundarios signal.signal no está permitido
+                pass
+
+    def open_session(
+        self, account: AccountRecord, headless: Optional[bool] = None
+    ) -> PlaywrightFlowSession:
+        """Abre o reutiliza una sesión persistente de Chromium para `account`."""
+        existing = self._sessions.get(account.account_id)
+        if existing is not None:
+            return existing
+
+        # Cerrar sesiones de otras cuentas para ahorrar memoria al rotar
+        self.close_all()
+
+        sync_playwright = _import_playwright()
+        pw = sync_playwright().start()
+        use_headless = self.headless if headless is None else headless
+        ctx = _launch_persistent_browser(pw, account.profile_dir, headless=use_headless)
+        session = PlaywrightFlowSession(
+            account=account,
+            playwright_ctx=pw,
+            browser_ctx=ctx,
+            keep_projects=self.keep_projects,
+        )
+        self._sessions[account.account_id] = session
+        return session
+
+    def interactive_login(
+        self, account: AccountRecord, target_url: Optional[str] = None
+    ) -> None:
+        """Abre el navegador en modo visible para iniciar sesión manualmente en Google Flow."""
+        sync_playwright = _import_playwright()
+        pw = sync_playwright().start()
+        ctx = _launch_persistent_browser(pw, account.profile_dir, headless=False)
+        url = target_url or FLOW_HOME_URL
+        try:
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            page.goto(url, wait_until="domcontentloaded", timeout=45_000)
+            input(
+                f"\nInicia sesión en '{account.account_id}' ({url}) en la ventana "
+                "abierta y presiona ENTER aquí para guardar el perfil..."
+            )
+        finally:
+            ctx.close()
+            pw.stop()
+
+    def close_all(self) -> None:
+        """Cierra todas las sesiones abiertas."""
+        for session in list(self._sessions.values()):
+            try:
+                session.close()
+            except Exception:
+                pass
+        self._sessions.clear()
+
