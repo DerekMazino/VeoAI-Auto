@@ -49,6 +49,7 @@ class Gate5Montage:
     def run(self, paths: WorkspacePaths, ctx: ExecutionContext) -> GateResult:
         paths.ensure_output_dirs()
         results: List[GateItemResult] = []
+        landscape = ctx.is_long_form or paths.is_long_form_project()
         voiceover = paths.audio_dir / "voiceover_master.mp3"
         subs_out = paths.output_dir / "subtitles.ass"
         master_out = paths.output_dir / f"{paths.project_name}_Master.mp4"
@@ -63,7 +64,10 @@ class Gate5Montage:
                 file=sys.stderr,
                 flush=True,
             )
-            transcribe_to_ass(voiceover, subs_out)
+            if landscape:
+                transcribe_to_ass(voiceover, subs_out, landscape=True)
+            else:
+                transcribe_to_ass(voiceover, subs_out)
             print("[Compuerta 5] ✓ subtitles.ass generado.", file=sys.stderr, flush=True)
             results.append(
                 GateItemResult(item_id="subtitles", status="GENERATED", output_path=subs_out)
@@ -79,7 +83,10 @@ class Gate5Montage:
                 file=sys.stderr,
                 flush=True,
             )
-            render_master_video(paths, master_out, subs_out)
+            if landscape:
+                render_master_video(paths, master_out, subs_out, landscape=True)
+            else:
+                render_master_video(paths, master_out, subs_out)
             print(f"[Compuerta 5] ✓ {master_out.name} completado.", file=sys.stderr, flush=True)
             results.append(
                 GateItemResult(

@@ -13,7 +13,7 @@ from veoai_auto.core.errors import ExternalToolError, ValidationError
 from veoai_auto.core.workspace import WorkspacePaths
 from veoai_auto.media.audio_engines import probe_duration_seconds, require_ffmpeg_tools
 
-_SCENE_ID_RE = re.compile(r"(S_\d+)", re.IGNORECASE)
+_SCENE_ID_RE = re.compile(r"((?:S|L)_\d+)", re.IGNORECASE)
 
 ASS_HEADER = """[Script Info]
 ScriptType: v4.00+
@@ -25,6 +25,21 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: ShortsDefault,Montserrat Black,72,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,2,2,40,40,660,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+
+ASS_HEADER_16X9 = """[Script Info]
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+WrapStyle: 0
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: ShortsDefault,Montserrat Black,54,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,3,2,2,80,80,72,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -58,9 +73,10 @@ def build_ass_subtitles(
     words: List[WordTiming],
     output_ass: Path,
     chunk_size: int = 3,
+    landscape: bool = False,
 ) -> Path:
     """Genera archivo `.ass` con bloques de 3 palabras en mayúsculas y destaque amarillo."""
-    lines: List[str] = [ASS_HEADER]
+    lines: List[str] = [ASS_HEADER_16X9 if landscape else ASS_HEADER]
     for i in range(0, len(words), chunk_size):
         chunk = words[i : i + chunk_size]
         for active_idx, active_word in enumerate(chunk):
@@ -89,7 +105,11 @@ def build_ass_subtitles(
     return output_ass
 
 
-def transcribe_to_ass(voiceover_mp3: Path, output_ass: Path) -> Path:
+def transcribe_to_ass(
+    voiceover_mp3: Path,
+    output_ass: Path,
+    landscape: bool = False,
+) -> Path:
     """Transcribe `voiceover_master.mp3` con `faster-whisper` y genera `subtitles.ass`."""
     try:
         from faster_whisper import WhisperModel
@@ -109,7 +129,7 @@ def transcribe_to_ass(voiceover_mp3: Path, output_ass: Path) -> Path:
                 words.append(
                     WordTiming(word=w.word.strip(), start=float(w.start), end=float(w.end))
                 )
-    return build_ass_subtitles(words, output_ass)
+    return build_ass_subtitles(words, output_ass, landscape=landscape)
 
 
 def resolve_visual_assets(paths: WorkspacePaths) -> List[VisualAsset]:
@@ -166,6 +186,8 @@ def build_montage_command(
     music_mp3: Optional[Path] = None,
     sfx_files: Optional[Dict[str, Path]] = None,
     clip_durations: Optional[Dict[str, float]] = None,
+    landscape: bool = False,
+    music_tracks: Optional[List[Path]] = None,
 ) -> List[str]:
     """Construye el comando `ffmpeg` completo con Ken Burns, subtítulos y ducking."""
     cmd: List[str] = [ffmpeg_bin, "-y"]
@@ -173,6 +195,8 @@ def build_montage_command(
     v_labels: List[str] = []
     sfx_map = sfx_files or {}
     clip_durs = clip_durations or {}
+    out_w, out_h = (1920, 1080) if landscape else (1080, 1920)
+    kb_w, kb_h = (3840, 2160) if landscape else (2160, 3840)
 
     input_idx = 0
     scene_start_times: Dict[str, float] = {}
@@ -190,8 +214,8 @@ def build_montage_command(
             src_dur = clip_durs.get(asset.scene_id) or target_dur
             pts_factor = max(0.25, target_dur / max(0.1, src_dur))
             filter_parts.append(
-                f"[{input_idx}:v]scale=1080:1920:force_original_aspect_ratio=increase,"
-                f"crop=1080:1920,setpts={pts_factor:.4f}*PTS,fps=30,"
+                f"[{input_idx}:v]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"
+                f"crop={out_w}:{out_h},setpts={pts_factor:.4f}*PTS,fps=30,"
                 f"trim=duration={target_dur:.3f},setpts=PTS-STARTPTS[v{idx}]"
             )
         else:
@@ -202,8 +226,8 @@ def build_montage_command(
             else:
                 zoom_expr = "if(lte(on,1),1.15,max(1.0,zoom-0.0008))"
             filter_parts.append(
-                f"[{input_idx}:v]scale=2160:3840:force_original_aspect_ratio=increase,"
-                f"crop=2160:3840,zoompan=z='{zoom_expr}':d={frames}:s=1080x1920:fps=30,"
+                f"[{input_idx}:v]scale={kb_w}:{kb_h}:force_original_aspect_ratio=increase,"
+                f"crop={kb_w}:{kb_h},zoompan=z='{zoom_expr}':d={frames}:s={out_w}x{out_h}:fps=30,"
                 f"setpts=PTS-STARTPTS[v{idx}]"
             )
         v_labels.append(f"[v{idx}]")
@@ -221,14 +245,38 @@ def build_montage_command(
 
     audio_mix_inputs: List[str] = [f"[{voice_idx}:a]"]
 
-    # Música con sidechain ducking
-    if music_mp3 and music_mp3.exists() and music_mp3.stat().st_size > 0:
+    # Música con sidechain ducking (1 pista Short o N pistas por acto Long-Form)
+    valid_tracks = [
+        p for p in (music_tracks or []) if p.exists() and p.stat().st_size > 0
+    ]
+    if not valid_tracks and music_mp3 and music_mp3.exists() and music_mp3.stat().st_size > 0:
+        valid_tracks = [music_mp3]
+
+    if len(valid_tracks) == 1:
         music_idx = input_idx
-        cmd.extend(["-i", str(music_mp3)])
+        cmd.extend(["-i", str(valid_tracks[0])])
         input_idx += 1
         filter_parts.append(
             f"[{music_idx}:a]volume=0.42,aloop=loop=-1:size=2e+09,"
             f"atrim=duration={total_voice_duration:.3f},asetpts=PTS-STARTPTS[mus_loop]"
+        )
+        filter_parts.append(
+            f"[mus_loop][{voice_idx}:a]sidechaincompress="
+            "threshold=0.25:ratio=3:attack=150:release=350[mus_duck]"
+        )
+        audio_mix_inputs.append("[mus_duck]")
+    elif len(valid_tracks) > 1:
+        mus_labels: List[str] = []
+        for m_i, track_p in enumerate(valid_tracks):
+            m_idx = input_idx
+            cmd.extend(["-i", str(track_p)])
+            input_idx += 1
+            filter_parts.append(f"[{m_idx}:a]volume=0.42,asetpts=PTS-STARTPTS[ma{m_i}]")
+            mus_labels.append(f"[ma{m_i}]")
+        filter_parts.append(
+            f"{''.join(mus_labels)}concat=n={len(mus_labels)}:v=0:a=1,"
+            f"aloop=loop=-1:size=2e+09,atrim=duration={total_voice_duration:.3f},"
+            "asetpts=PTS-STARTPTS[mus_loop]"
         )
         filter_parts.append(
             f"[mus_loop][{voice_idx}:a]sidechaincompress="
@@ -291,6 +339,7 @@ def render_master_video(
     paths: WorkspacePaths,
     output_master: Path,
     subtitles_ass: Path,
+    landscape: bool = False,
 ) -> Path:
     """Ejecuta el montaje completo de Compuerta 5 con `ffmpeg`."""
     ffmpeg, _ = require_ffmpeg_tools()
@@ -310,6 +359,7 @@ def render_master_video(
         a.scene_id: probe_duration_seconds(a.path) for a in assets if a.is_video
     }
 
+    act_tracks = sorted(paths.audio_dir.glob("music_act_*.mp3"))
     music_path = paths.audio_dir / "music_lyria.mp3"
     sfx_files: Dict[str, Path] = {}
     if paths.sfx_dir.exists():
@@ -330,6 +380,8 @@ def render_master_video(
         music_mp3=music_path if music_path.exists() else None,
         sfx_files=sfx_files,
         clip_durations=clip_durations,
+        landscape=landscape,
+        music_tracks=act_tracks,
     )
     subprocess.run(cmd, capture_output=True, check=True)
     return output_master

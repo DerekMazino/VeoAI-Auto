@@ -80,6 +80,24 @@ class WorkspacePaths:
 
         project_name = cfg.project_name or out_root.name or "proyecto"
 
+        scene_kf_path = prompts_dir / cfg.scene_keyframes_file
+        long_kf_path = prompts_dir / "scene_keyframes_16x9.md"
+        if (
+            cfg.scene_keyframes_file == "scene_keyframes_9x16.md"
+            and not scene_kf_path.exists()
+            and long_kf_path.exists()
+        ):
+            scene_kf_path = long_kf_path
+
+        sound_path = in_root / cfg.sound_script_relpath
+        long_sound_path = in_root / "audio" / "sound_script_long.md"
+        if (
+            cfg.sound_script_relpath == "audio/sound_script.md"
+            and not sound_path.exists()
+            and long_sound_path.exists()
+        ):
+            sound_path = long_sound_path
+
         return cls(
             project_name=project_name,
             input_root=in_root,
@@ -88,8 +106,8 @@ class WorkspacePaths:
             character_sheets=prompts_dir / cfg.character_sheets_file,
             object_sheets=prompts_dir / cfg.object_sheets_file,
             location_sheets=prompts_dir / cfg.location_sheets_file,
-            scene_keyframes=prompts_dir / cfg.scene_keyframes_file,
-            sound_script=in_root / cfg.sound_script_relpath,
+            scene_keyframes=scene_kf_path,
+            sound_script=sound_path,
             characters_dir=out_root / cfg.characters_subdir,
             props_dir=out_root / cfg.props_subdir,
             locations_dir=out_root / cfg.locations_subdir,
@@ -132,7 +150,11 @@ class WorkspacePaths:
         return None
 
     def is_long_form_project(self) -> bool:
-        """Detecta si `state.json` marca el proyecto como formato largo (`long_form`)."""
+        """Detecta si el proyecto es formato largo (`long_form`, `16x9` o `sound_script_long`)."""
+        if self.scene_keyframes.name == "scene_keyframes_16x9.md":
+            return True
+        if self.sound_script.name == "sound_script_long.md":
+            return True
         state_file = self.input_root / "state.json"
         if not state_file.exists():
             return False

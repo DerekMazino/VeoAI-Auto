@@ -11,22 +11,28 @@ from pydantic import BaseModel, Field
 from veoai_auto.core.errors import ValidationError
 from veoai_auto.flow.adapter import strip_ar_flags
 
-_SCENE_HEADER_RE = re.compile(r"^###\s*Escena\s+(S_\w+)", re.MULTILINE | re.IGNORECASE)
+_SCENE_HEADER_RE = re.compile(
+    r"^###\s*Escena\s+((?:S|L)_\w+)", re.MULTILINE | re.IGNORECASE
+)
 _REF_TOKEN_RE = re.compile(r"\b((?:CHAR|PROP|LOC)_[A-Za-z0-9_]+)\b")
 _CODE_BLOCK_RE = re.compile(r"```(?:\w+)?\n(.*?)```", re.DOTALL)
 _INLINE_BACKTICK_RE = re.compile(r"`([^`]+)`", re.DOTALL)
 
 _START_PROMPT_RE = re.compile(
-    r"(?:####|-\s*\*\*|\*\*|-)\s*Keyframe(?:\s+Inicial)?\s+Prompt[^\n]*\n+(.*?)(?=\n(?:\s*####|\s*-\s*\*\*(?:Keyframe|Motion)|\s*\*\*(?:Keyframe|Motion)|###\s*Escena|\s*---)|\Z)",
+    r"(?:####|-\s*\*\*|\*\*|-)\s*Keyframe(?:\s+Inicial)?\s+Prompt[^\n]*\n+(.*?)(?=\n(?:\s*####|\s*-\s*\*\*(?:Keyframe|Motion|Ken\s+Burns)|\s*\*\*(?:Keyframe|Motion|Ken\s+Burns)|###\s*Escena|\s*---)|\Z)",
     re.IGNORECASE | re.DOTALL,
 )
 _END_PROMPT_RE = re.compile(
-    r"(?:####|-\s*\*\*|\*\*|-)\s*Keyframe\s+Final(?:\s*/\s*End\s+Frame)?\s+Prompt[^\n]*\n+(.*?)(?=\n(?:\s*####|\s*-\s*\*\*Motion|\s*\*\*Motion|###\s*Escena|\s*---)|\Z)",
+    r"(?:####|-\s*\*\*|\*\*|-)\s*Keyframe\s+Final(?:\s*/\s*End\s+Frame)?\s+Prompt[^\n]*\n+(.*?)(?=\n(?:\s*####|\s*-\s*\*\*(?:Motion|Ken\s+Burns)|\s*\*\*(?:Motion|Ken\s+Burns)|###\s*Escena|\s*---)|\Z)",
     re.IGNORECASE | re.DOTALL,
 )
 _MOTION_PROMPT_RE = re.compile(
-    r"(?:####|-\s*\*\*|\*\*|-)\s*Motion\s+Prompt[^\n]*\n+(.*?)(?=\n(?:\s*####|###\s*Escena|\s*---)|\Z)",
+    r"(?:####|-\s*\*\*|\*\*|-)\s*Motion\s+Prompt[^\n]*\n+(.*?)(?=\n(?:\s*####|\s*-\s*\*\*Ken\s+Burns|###\s*Escena|\s*---)|\Z)",
     re.IGNORECASE | re.DOTALL,
+)
+_KEN_BURNS_RE = re.compile(
+    r"-\s*\*\*Ken\s+Burns[^:]*:\*\*\s*`?([^\n`]+)`?",
+    re.IGNORECASE,
 )
 _REFS_LINE_RE = re.compile(
     r"-\s*\*\*(?:Referencias|Personajes\s+vinculados|Objetos\s+vinculados|Localizaciones\s+vinculadas|Locaciones\s+vinculadas|Locations)[^:]*:\*\*\s*(.+)",
@@ -39,10 +45,12 @@ class SceneKeyframeSpec(BaseModel):
 
     scene_id: str
     flow_mode: str = "Start-Only"  # "Start-Only" | "Start-to-End"
+    visual_tier: str = "HERO_VEO"  # "HERO_VEO" | "STATIC_25D"
     refs: List[str] = Field(default_factory=list)
     start_prompt: str = ""
     end_prompt: Optional[str] = None
     motion_prompt: Optional[str] = None
+    ken_burns_directive: Optional[str] = None
 
 
 def _extract_prompt(raw: str) -> str:
@@ -83,19 +91,25 @@ def parse_scene_keyframes(path: Path) -> List[SceneKeyframeSpec]:
         start_match = _START_PROMPT_RE.search(block)
         end_match = _END_PROMPT_RE.search(block)
         motion_match = _MOTION_PROMPT_RE.search(block)
+        kb_match = _KEN_BURNS_RE.search(block)
 
         start_prompt = _extract_prompt(start_match.group(1)) if start_match else ""
         end_prompt = _extract_prompt(end_match.group(1)) if end_match else None
         motion_prompt = _extract_prompt(motion_match.group(1)) if motion_match else None
+        kb_dir = kb_match.group(1).strip() if kb_match else None
+        is_static = "static_25d" in lower_block or "static 2.5d" in lower_block or not motion_prompt
+        visual_tier = "STATIC_25D" if is_static else "HERO_VEO"
 
         scenes.append(
             SceneKeyframeSpec(
                 scene_id=scene_id,
                 flow_mode=flow_mode,
+                visual_tier=visual_tier,
                 refs=refs,
                 start_prompt=start_prompt,
                 end_prompt=end_prompt or None,
                 motion_prompt=motion_prompt or None,
+                ken_burns_directive=kb_dir,
             )
         )
 

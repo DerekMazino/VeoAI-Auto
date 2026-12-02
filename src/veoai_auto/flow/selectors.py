@@ -104,5 +104,7 @@ RATE_LIMIT_PATTERNS = (
     "rate limit",
     "try again later",
     "429",
+    "actividad inusual",
+    "unusual activity",
 )
 

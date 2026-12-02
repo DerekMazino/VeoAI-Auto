@@ -11,12 +11,13 @@ from pydantic import BaseModel, Field
 from veoai_auto.core.errors import ValidationError
 
 DEFAULT_MAX_CREDITS_PER_SHORT = 1100
+DEFAULT_MAX_CREDITS_PER_LONG = 8500
 
 _VOICE_SCENE_RE = re.compile(
-    r"^####\s*\[([^\]]+)\]\s*ESCENA\s+(S_\w+)",
+    r"^####\s*\[([^\]]+)\]\s*ESCENA\s+((?:S|L)_\w+)",
     re.MULTILINE | re.IGNORECASE,
 )
-_TONE_RE = re.compile(r"-\s*\*\*Tono\s*/\s*Modulaci[oó]n:\*\*\s*(.+)", re.IGNORECASE)
+_TONE_RE = re.compile(r"\*\*Tono\s*/\s*Modulaci[oó]n:\*\*\s*(.+)", re.IGNORECASE)
 _TEXT_BLOCK_RE = re.compile(
     r"-\s*\*\*Texto\s+con\s+Puntuaci[oó]n\s+R[ií]tmica:\*\*\s*(.*?)(?=\n(?:\s*####|\s*---|\s*##\s*\d+)|\Z)",
     re.IGNORECASE | re.DOTALL,
@@ -24,9 +25,13 @@ _TEXT_BLOCK_RE = re.compile(
 _SECTION2_RE = re.compile(r"^##\s*2\b.*?(?=^##\s*3\b|\Z)", re.MULTILINE | re.DOTALL)
 _SECTION3_RE = re.compile(r"^##\s*3\b.*?(?=^##\s*\d+|\Z)", re.MULTILINE | re.DOTALL)
 _CODE_BLOCK_RE = re.compile(r"```(?:\w+)?\n(.*?)```", re.DOTALL)
+_MUSIC_SUBSECTION_RE = re.compile(
+    r"^###\s+[^\n]*?(?:`?(music_act_\d+)\.mp3`?|Acto\s+(?:I{1,3}|IV|\d+))[^\n]*\n+(.*?)(?=^###\s+|\Z)",
+    re.MULTILINE | re.DOTALL | re.IGNORECASE,
+)
 _PROMPT_LINE_RE = re.compile(r"-\s*\*\*Prompt:\*\*\s*(.+)", re.IGNORECASE)
 _SFX_LINE_RE = re.compile(
-    r"-\s*\*\*(S_\w+)(?:\s*\(([^)]+)\))?:\*\*\s*`?\[?SFX:\s*([^\]]+)\]?`?",
+    r"-\s*\*\*((?:S|L)_\w+)(?:\s*\(([^)]+)\))?:\*\*\s*`?\[?SFX:\s*([^\]]+)\]?`?",
     re.IGNORECASE,
 )
 
@@ -48,6 +53,7 @@ class SfxCueSpec(BaseModel):
 class SoundScriptSpec(BaseModel):
     scenes: List[VoiceSceneSpec] = Field(default_factory=list)
     lyria_prompt: Optional[str] = None
+    music_tracks: Dict[str, str] = Field(default_factory=dict)
     sfx_cues: List[SfxCueSpec] = Field(default_factory=list)
     total_characters: int = 0
 
@@ -63,13 +69,22 @@ def normalize_spoken_text(text: str) -> str:
 
 def parse_sound_script(
     path: Path,
-    max_credits: int = DEFAULT_MAX_CREDITS_PER_SHORT,
+    max_credits: Optional[int] = None,
 ) -> SoundScriptSpec:
-    """Parsea `sound_script.md` y valida el presupuesto máximo de caracteres."""
+    """Parsea `sound_script.md` o `sound_script_long.md` y valida el presupuesto vocal."""
     if not path.exists():
         raise ValidationError(f"Guion de audio no encontrado: {path}")
 
     content = path.read_text(encoding="utf-8")
+    if max_credits is None:
+        is_long = (
+            path.name == "sound_script_long.md"
+            or "long-form" in content[:400].lower()
+            or "8500" in content
+        )
+        max_credits = (
+            DEFAULT_MAX_CREDITS_PER_LONG if is_long else DEFAULT_MAX_CREDITS_PER_SHORT
+        )
 
     # 1) Escenas de locución
     scenes: List[VoiceSceneSpec] = []
@@ -111,18 +126,34 @@ def parse_sound_script(
             f"Presupuesto vocal excedido: {total_chars} caracteres > límite {max_credits}."
         )
 
-    # 2) Prompt instrumental de Lyria bajo sección ## 2
+    # 2) Prompt(s) instrumental(es) de Lyria / Flow Music bajo sección ## 2
     lyria_prompt: Optional[str] = None
+    music_tracks: Dict[str, str] = {}
     sec2 = _SECTION2_RE.search(content)
     if sec2:
         sec2_text = sec2.group(0)
-        code_m = _CODE_BLOCK_RE.search(sec2_text)
-        if code_m:
-            lyria_prompt = code_m.group(1).strip()
+        sub_matches = list(_MUSIC_SUBSECTION_RE.finditer(sec2_text))
+        for idx_m, sub_m in enumerate(sub_matches, start=1):
+            track_name = (sub_m.group(1) or f"music_act_{idx_m}").strip()
+            code_sub = _CODE_BLOCK_RE.search(sub_m.group(2))
+            if code_sub:
+                prompt_val = code_sub.group(1).strip()
+                if prompt_val:
+                    music_tracks[track_name] = prompt_val
+        if len(music_tracks) == 1 and "music_act_1" not in sec2_text.lower():
+            # Guion Short estándar con un único subtítulo ### 2.1 Master Prompt
+            lyria_prompt = next(iter(music_tracks.values()))
+            music_tracks = {}
+        elif music_tracks:
+            lyria_prompt = next(iter(music_tracks.values()))
         else:
-            p_m = _PROMPT_LINE_RE.search(sec2_text)
-            if p_m:
-                lyria_prompt = p_m.group(1).strip()
+            code_m = _CODE_BLOCK_RE.search(sec2_text)
+            if code_m:
+                lyria_prompt = code_m.group(1).strip()
+            else:
+                p_m = _PROMPT_LINE_RE.search(sec2_text)
+                if p_m:
+                    lyria_prompt = p_m.group(1).strip()
 
     # 3) Mapa de efectos de sonido bajo sección ## 3
     sfx_cues: List[SfxCueSpec] = []
@@ -140,6 +171,7 @@ def parse_sound_script(
     return SoundScriptSpec(
         scenes=scenes,
         lyria_prompt=lyria_prompt,
+        music_tracks=music_tracks,
         sfx_cues=sfx_cues,
         total_characters=total_chars,
     )

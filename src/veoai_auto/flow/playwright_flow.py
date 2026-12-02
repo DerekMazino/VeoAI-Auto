@@ -74,19 +74,71 @@ class PlaywrightFlowSession:
         self._video_timeout = video_timeout
         self._image_timeout = image_timeout
         self._keep_projects = keep_projects
+        self._current_project_key: Optional[str] = None
         self._page = browser_ctx.pages[0] if browser_ctx.pages else browser_ctx.new_page()
 
-    def _ensure_flow_ready(self, force_new: bool = False) -> Optional[str]:
-        if force_new or "flow.google.com" not in self._page.url:
-            if force_new and "/project/" in self._page.url:
-                self._page.goto(FLOW_HOME_URL, wait_until="domcontentloaded", timeout=45_000)
-                self._page.wait_for_timeout(2_500)
-            elif "flow.google.com" not in self._page.url:
-                self._page.goto(FLOW_HOME_URL, wait_until="domcontentloaded", timeout=45_000)
-                self._page.wait_for_timeout(3_000)
+    def _rename_current_project(self, title: str) -> None:
+        """Asigna un nombre asociativo al proyecto actual en Google Flow (best-effort)."""
+        if not title or "/project/" not in self._page.url:
+            return
+        try:
+            self._dismiss_overlays()
+            more_btn = self._find_first_locator(
+                (
+                    "button[aria-label*='Más opciones del proyecto' i]",
+                    "button[aria-label*='More project options' i]",
+                ),
+                timeout_ms=3_000,
+            )
+            if more_btn is None:
+                return
+            more_btn.click(timeout=3_000)
+            self._page.wait_for_timeout(400)
+            ren_item = self._find_first_locator(
+                (
+                    ".cdk-overlay-container [role='menuitem']:has-text('Cambiar nombre')",
+                    ".cdk-overlay-container [role='menuitem']:has-text('Rename')",
+                ),
+                timeout_ms=2_500,
+            )
+            if ren_item is None:
+                self._dismiss_overlays()
+                return
+            ren_item.click(timeout=3_000)
+            self._page.wait_for_timeout(400)
+            title_input = self._find_first_locator(
+                (
+                    "input[aria-label*='Texto editable' i]",
+                    "input[aria-label*='Editable text' i]",
+                ),
+                timeout_ms=2_500,
+            )
+            if title_input is not None:
+                title_input.fill(title)
+                self._page.keyboard.press("Enter")
+                self._page.wait_for_timeout(500)
+        except Exception:
+            self._dismiss_overlays()
+
+    def _ensure_flow_ready(
+        self, force_new: bool = False, project_name: Optional[str] = None
+    ) -> Optional[str]:
+        need_new_for_gate = bool(
+            project_name
+            and "/project/" in self._page.url
+            and self._current_project_key != project_name
+        )
+        should_create = force_new or need_new_for_gate or "/project/" not in self._page.url
+
+        if should_create and "/project/" in self._page.url:
+            self._page.goto(FLOW_HOME_URL, wait_until="domcontentloaded", timeout=45_000)
+            self._page.wait_for_timeout(2_500)
+        elif "flow.google.com" not in self._page.url:
+            self._page.goto(FLOW_HOME_URL, wait_until="domcontentloaded", timeout=45_000)
+            self._page.wait_for_timeout(3_000)
         self._check_page_errors()
 
-        if force_new or "/project/" not in self._page.url:
+        if should_create or "/project/" not in self._page.url:
             self._dismiss_overlays()
             new_btn = self._find_first_locator(NEW_PROJECT_BUTTON_SELECTORS, timeout_ms=5_000)
             if new_btn is not None:
@@ -94,6 +146,12 @@ class PlaywrightFlowSession:
                 self._page.wait_for_url("**/project/**", timeout=30_000)
                 self._page.wait_for_timeout(2_500)
             self._check_page_errors()
+            if project_name:
+                self._rename_current_project(project_name)
+                self._current_project_key = project_name
+        elif project_name and self._current_project_key is None:
+            self._rename_current_project(project_name)
+            self._current_project_key = project_name
         return self._page.url if "/project/" in self._page.url else None
 
     def _delete_current_project(self, project_url: Optional[str] = None) -> None:
@@ -288,19 +346,31 @@ class PlaywrightFlowSession:
         return None
 
     def _clear_prompt_attachments(self) -> None:
-        """Limpia chips de imágenes adjuntas de la escena anterior en el compositor."""
+        """Limpia chips/frames adjuntos en el compositor y verifica que quede en 0 adjuntos."""
         try:
             prompt_box = self._find_first_locator(PROMPT_INPUT_SELECTORS, timeout_ms=2_000)
             if prompt_box is None:
                 return
-            composer = prompt_box.locator("xpath=ancestor::div[contains(@class,'prompt') or .//button[contains(.,'arrow_forward')]]").first
-            close_chips = composer.locator("button:has-text('close'), button[aria-label*='remove' i], button[aria-label*='eliminar' i]")
+            composer = prompt_box.locator(
+                "xpath=ancestor::div[contains(@class,'prompt') or .//button[contains(.,'arrow_forward')]]"
+            ).first
+            close_chips = composer.locator(
+                "button:has-text('close'), button:has-text('cancel'), "
+                "button[aria-label*='remove' i], button[aria-label*='eliminar' i], "
+                "button[aria-label*='quitar' i], button[aria-label*='delete' i]"
+            )
             count = close_chips.count()
             for _ in range(min(count, 10)):
                 btn = close_chips.first
                 if btn.is_visible(timeout=500):
                     btn.click()
-                    self._page.wait_for_timeout(200)
+                    self._page.wait_for_timeout(250)
+
+            # Si aún queda alguna miniatura/frame pegado en el compositor, recargar el proyecto
+            if composer.locator("img[src]").count() > 0 and "/project/" in self._page.url:
+                self._page.reload(wait_until="domcontentloaded", timeout=30_000)
+                self._page.wait_for_timeout(2_500)
+                self._dismiss_overlays()
         except Exception:
             pass
 
@@ -812,7 +882,7 @@ class PlaywrightFlowSession:
     def generate_image(self, request: ImageRequest) -> FlowResult:
         """Genera una imagen en Google Flow y la descarga a `request.output_path`."""
         request.validate_files()
-        project_url = self._ensure_flow_ready(force_new=True)
+        self._ensure_flow_ready(project_name=request.flow_project_name)
         self._configure_settings(
             media_kind="image",
             ratio_value=request.aspect_ratio.value,
@@ -825,20 +895,17 @@ class PlaywrightFlowSession:
             uploads.append(request.source_image)
         self._upload_files(uploads)
 
-        result = self._trigger_generation_and_download(
+        return self._trigger_generation_and_download(
             prompt=request.prompt,
             output_path=request.output_path,
             timeout_seconds=self._image_timeout,
             media_kind="image",
         )
-        if request.output_path.exists() and request.output_path.stat().st_size > 0:
-            self._delete_current_project(project_url)
-        return result
 
     def generate_video(self, request: VideoRequest) -> FlowResult:
         """Genera o extiende un video en Google Flow y lo descarga a `request.output_path`."""
         request.validate_files()
-        project_url = self._ensure_flow_ready(force_new=True)
+        self._ensure_flow_ready(project_name=request.flow_project_name)
         self._configure_settings(
             media_kind="video",
             ratio_value=request.aspect_ratio.value,
@@ -855,16 +922,13 @@ class PlaywrightFlowSession:
             uploads.append(request.extend_from_video)
         self._upload_files(uploads)
 
-        result = self._trigger_generation_and_download(
+        return self._trigger_generation_and_download(
             prompt=request.prompt,
             output_path=request.output_path,
             timeout_seconds=self._video_timeout,
             media_kind="video",
             video_resolution=request.resolution.value,
         )
-        if request.output_path.exists() and request.output_path.stat().st_size > 0:
-            self._delete_current_project(project_url)
-        return result
 
     def generate_music(self, request: MusicRequest) -> FlowResult:
         """Genera música instrumental en Google Flow Music (flowmusic.app) y la descarga."""

@@ -71,8 +71,11 @@ El CLI no asume rutas fijas: puedes apuntar a cualquier proyecto con `--work-dir
 # Simular ejecución y estimar créditos antes de gastar saldo
 veoai run --work-dir /ruta/a/mi_proyecto --gate all --dry-run
 
-# Ejecutar Compuertas 1 a 3 en un Short (protege cuenta principal reservada)
+# Ejecutar Compuertas 1 a 3 en un Short (protege cuenta principal reservada; crea 1 proyecto nombrado por compuerta)
 veoai run --work-dir /ruta/a/mi_proyecto --from-gate 1 --to-gate 3 --resolution 1080p
+
+# Regenerar selectivamente solo escenas puntuales en Compuerta 2 o 3
+veoai run --work-dir /ruta/a/mi_proyecto --gate 3 --scene S_02,S_03 --resolution 1080p
 
 # Ejecutar un video largo (habilita cuenta principal reservada automáticamente)
 veoai run --work-dir /ruta/a/video_largo --gate all --project-type long

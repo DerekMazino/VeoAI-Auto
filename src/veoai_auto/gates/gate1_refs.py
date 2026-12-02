@@ -76,6 +76,7 @@ class Gate1References:
                 output_path=out_path,
                 aspect_ratio=ctx.ref_aspect_ratio,
                 variations=1,
+                flow_project_name=f"{paths.project_name} - C1 Hojas",
             )
             try:
                 res = ctx.executor.execute(

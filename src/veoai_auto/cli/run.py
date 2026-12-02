@@ -15,7 +15,7 @@ from veoai_auto.accounts.failover import FlowFailoverExecutor
 from veoai_auto.accounts.pool import AccountPoolManager
 from veoai_auto.core.models import AccountRecord
 from veoai_auto.core.workspace import WorkspacePaths
-from veoai_auto.flow.adapter import VideoMode, VideoResolution
+from veoai_auto.flow.adapter import AspectRatio, VideoMode, VideoResolution
 from veoai_auto.flow.playwright_flow import PlaywrightFlowAdapter
 from veoai_auto.gates.base import ExecutionContext
 from veoai_auto.gates.orchestrator import PipelineOrchestrator, resolve_gate_range
@@ -68,6 +68,12 @@ def run_command(
     force: bool = typer.Option(
         False, "--force", help="Ignora caché local y regenera artefactos existentes."
     ),
+    scene: Optional[str] = typer.Option(
+        None,
+        "--scene",
+        "--scenes",
+        help="Regenera solo las escenas indicadas separadas por coma (ej. S_02,S_03).",
+    ),
     headed: bool = typer.Option(
         False, "--headed", help="Muestra la ventana del navegador durante la ejecución."
     ),
@@ -102,13 +108,23 @@ def run_command(
         available_gates=orchestrator.available_numbers(),
     )
 
+    scenes_filter = (
+        [s.strip() for s in scene.split(",") if s.strip()] if scene else None
+    )
+    is_long = project_type.strip().lower() == "long" or paths.is_long_form_project()
+    long_ar = AspectRatio.LANDSCAPE if is_long else AspectRatio.PORTRAIT
+
     if dry_run:
         ctx = ExecutionContext(
             video_mode=video_mode,
             video_resolution=resolution,
             force=force,
+            keyframe_aspect_ratio=long_ar,
+            video_aspect_ratio=long_ar,
             gcp_project=gcp_project,
             audio_step=audio_step,
+            scenes_filter=scenes_filter,
+            is_long_form=is_long,
         )
         plans = orchestrator.plan(paths, gate_numbers, ctx)
         pool_credits = AccountPoolManager().total_available_credits()
@@ -156,11 +172,7 @@ def run_command(
         )
         return
 
-    use_reserved = (
-        allow_primary
-        or project_type.strip().lower() == "long"
-        or paths.is_long_form_project()
-    )
+    use_reserved = allow_primary or is_long
 
     def _ask_primary(acc: AccountRecord) -> bool:
         if json_output or not sys.stdin.isatty():
@@ -185,8 +197,12 @@ def run_command(
         video_mode=video_mode,
         video_resolution=resolution,
         force=force,
+        keyframe_aspect_ratio=long_ar,
+        video_aspect_ratio=long_ar,
         gcp_project=gcp_project,
         audio_step=audio_step,
+        scenes_filter=scenes_filter,
+        is_long_form=is_long,
     )
     try:
         results = orchestrator.run(paths, gate_numbers, ctx)

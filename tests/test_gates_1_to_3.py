@@ -214,3 +214,29 @@ def test_gate1_zero_sheets_and_locations_support(tmp_path: Path) -> None:
     assert res_g12[1].generated_count == 1
     assert calls[-1]["refs"] == ["LOC_01.png"]
 
+
+def test_selective_scene_regeneration_gates_2_and_3(tmp_path: Path) -> None:
+    paths = _setup_project(tmp_path)
+    store = AccountPoolStore(tmp_path / "pool.json")
+    mgr = AccountPoolManager(store=store, profiles_dir=tmp_path / "profiles")
+    mgr.add_account("acc1", now=datetime(2026, 11, 28, 10, 0, tzinfo=timezone.utc))
+
+    calls: List[dict] = []
+    orch = PipelineOrchestrator()
+    full_ctx = ExecutionContext(executor=FlowFailoverExecutor(mgr, RecordingAdapter(calls)))
+    orch.run(paths, [1, 2, 3], full_ctx)
+
+    calls.clear()
+    sel_ctx = ExecutionContext(
+        executor=FlowFailoverExecutor(mgr, RecordingAdapter(calls)),
+        scenes_filter=["S_02"],
+    )
+    res_g2 = orch.run(paths, [2], sel_ctx)[0]
+    assert [r.item_id for r in res_g2.results] == ["S_02_start", "S_02_end"]
+    assert res_g2.generated_count == 2
+
+    res_g3 = orch.run(paths, [3], sel_ctx)[0]
+    assert [r.item_id for r in res_g3.results] == ["S_02"]
+    assert res_g3.generated_count == 1
+
+

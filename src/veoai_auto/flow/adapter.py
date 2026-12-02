@@ -83,6 +83,7 @@ class ImageRequest(BaseModel):
     reference_images: List[Path] = Field(default_factory=list)
     source_image: Optional[Path] = None
     variations: int = Field(default=1, ge=1, le=4)
+    flow_project_name: Optional[str] = None
 
     @field_validator("model_name")
     @classmethod
@@ -124,6 +125,7 @@ class VideoRequest(BaseModel):
     end_frame: Optional[Path] = None
     extend_from_video: Optional[Path] = None
     variations: int = Field(default=1, ge=1, le=4)
+    flow_project_name: Optional[str] = None
 
     @field_validator("model_name")
     @classmethod

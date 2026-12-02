@@ -43,6 +43,8 @@ class Gate3Video:
         scenes = parse_scene_keyframes(paths.scene_keyframes)
         planned: List[PlannedItem] = []
         for scene in scenes:
+            if not ctx.should_run_scene(scene.scene_id):
+                continue
             if not scene.motion_prompt:
                 continue
             out_mp4 = paths.video_dir / f"{scene.scene_id}.mp4"
@@ -50,7 +52,7 @@ class Gate3Video:
                 PlannedItem(
                     item_id=scene.scene_id,
                     output_path=out_mp4,
-                    cached=is_cached(out_mp4, force=ctx.force),
+                    cached=is_cached(out_mp4, force=ctx.effective_force_for_scene(scene.scene_id)),
                     estimated_credits=10,
                     description=f"Video {scene.flow_mode} (modo={ctx.video_mode.value})",
                 )
@@ -66,11 +68,13 @@ class Gate3Video:
         results: List[GateItemResult] = []
 
         for scene in scenes:
+            if not ctx.should_run_scene(scene.scene_id):
+                continue
             if not scene.motion_prompt:
                 continue
 
             out_mp4 = paths.video_dir / f"{scene.scene_id}.mp4"
-            if is_cached(out_mp4, force=ctx.force):
+            if is_cached(out_mp4, force=ctx.effective_force_for_scene(scene.scene_id)):
                 results.append(
                     GateItemResult(
                         item_id=scene.scene_id,
@@ -111,6 +115,7 @@ class Gate3Video:
                 start_frame=start_frame,
                 end_frame=end_frame,
                 variations=1,
+                flow_project_name=f"{paths.project_name} - C3 Videos",
             )
             try:
                 eff_model = req.resolved_model_name()

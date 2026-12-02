@@ -38,6 +38,7 @@ El CLI debe exponer subcomandos claros agrupados por dominio:
   - El flujo completo: `--gate all`.
 - Debe soportar `--dry-run` para simular la ejecución: listar artefactos pendientes vs cacheados, estimar el consumo total de créditos y verificar si el pool de cuentas actual alcanza para completar las compuertas solicitadas.
 - Debe soportar `--force` para ignorar la caché local y regenerar artefactos existentes.
+- Debe soportar `--scene` / `--scenes` (lista separada por comas, ej. `--scene S_02,S_03`) en Compuertas 2 y 3 para regenerar selectivamente solo las escenas indicadas (forzando su caché sin afectar el resto).
 
 ### [RF-CLI-04] Caché e Idempotencia por Artefacto
 - Antes de invocar a Google Flow para generar una imagen o video, el CLI debe verificar si el archivo de salida esperado ya existe y tiene tamaño `> 0` bytes.

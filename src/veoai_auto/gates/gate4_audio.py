@@ -49,16 +49,23 @@ class Gate4Audio:
         planned: List[PlannedItem] = []
         step = ctx.audio_step.lower()
 
-        if step in ("music", "all") and spec.lyria_prompt:
-            music_out = paths.audio_dir / "music_lyria.mp3"
-            planned.append(
-                PlannedItem(
-                    item_id="music_flow",
-                    output_path=music_out,
-                    cached=is_cached(music_out, force=ctx.force),
-                    description="Música instrumental Google Flow Music",
-                )
+        if step in ("music", "all"):
+            tracks = (
+                list(spec.music_tracks.items())
+                if spec.music_tracks
+                else ([("music_lyria", spec.lyria_prompt)] if spec.lyria_prompt else [])
             )
+            for track_name, _prompt in tracks:
+                music_out = paths.audio_dir / f"{track_name}.mp3"
+                item_id = "music_flow" if track_name == "music_lyria" else track_name
+                planned.append(
+                    PlannedItem(
+                        item_id=item_id,
+                        output_path=music_out,
+                        cached=is_cached(music_out, force=ctx.force),
+                        description=f"Música instrumental Google Flow Music ({track_name})",
+                    )
+                )
 
         if step in ("sfx", "all"):
             for cue in spec.sfx_cues:
@@ -93,63 +100,70 @@ class Gate4Audio:
         results: List[GateItemResult] = []
         pool = load_or_create_elevenlabs_pool(search_root=paths.input_root)
 
-        # 1) Música (Google Flow Music — flowmusic.app)
-        if step in ("music", "all") and spec.lyria_prompt:
-            music_out = paths.audio_dir / "music_lyria.mp3"
-            if is_cached(music_out, force=ctx.force):
-                results.append(
-                    GateItemResult(item_id="music_flow", status="CACHED", output_path=music_out)
-                )
-            elif ctx.executor is None:
-                results.append(
-                    GateItemResult(
-                        item_id="music_flow",
-                        status="FAILED",
-                        output_path=music_out,
-                        message="Se requiere FlowFailoverExecutor para generar música en Flow Music.",
+        # 1) Música (Google Flow Music — flowmusic.app, 1 pista Short o 4 actos Long-Form)
+        if step in ("music", "all"):
+            tracks = (
+                list(spec.music_tracks.items())
+                if spec.music_tracks
+                else ([("music_lyria", spec.lyria_prompt)] if spec.lyria_prompt else [])
+            )
+            for track_name, track_prompt in tracks:
+                music_out = paths.audio_dir / f"{track_name}.mp3"
+                item_id = "music_flow" if track_name == "music_lyria" else track_name
+                if is_cached(music_out, force=ctx.force):
+                    results.append(
+                        GateItemResult(item_id=item_id, status="CACHED", output_path=music_out)
                     )
-                )
-            else:
-                req_music = MusicRequest(
-                    prompt=spec.lyria_prompt,
-                    output_path=music_out,
-                    instrumental=True,
-                )
-                try:
-                    res_m = ctx.executor.execute(
-                        lambda session, _acc, r=req_music: session.generate_music(r),
-                        estimated_credits=0,
-                        operation_name="music",
-                        model_name="Flow Music",
-                        project_name=paths.project_name,
-                        is_regeneration=music_out.exists(),
-                    )
-                    if res_m.output_path.suffix.lower() == ".mp3":
-                        try:
-                            ensure_mp3_320k(res_m.output_path)
-                        except Exception:
-                            pass
+                elif ctx.executor is None:
                     results.append(
                         GateItemResult(
-                            item_id="music_flow",
-                            status="GENERATED",
-                            output_path=res_m.output_path,
-                            account_id=res_m.account_id,
-                        )
-                    )
-                except (
-                    FlowExecutionError,
-                    AllAccountsNeedAuthError,
-                    AllAccountsExhaustedError,
-                ) as exc:
-                    results.append(
-                        GateItemResult(
-                            item_id="music_flow",
+                            item_id=item_id,
                             status="FAILED",
                             output_path=music_out,
-                            message=str(exc),
+                            message="Se requiere FlowFailoverExecutor para generar música en Flow Music.",
                         )
                     )
+                else:
+                    req_music = MusicRequest(
+                        prompt=track_prompt,
+                        output_path=music_out,
+                        instrumental=True,
+                    )
+                    try:
+                        res_m = ctx.executor.execute(
+                            lambda session, _acc, r=req_music: session.generate_music(r),
+                            estimated_credits=0,
+                            operation_name="music",
+                            model_name="Flow Music",
+                            project_name=paths.project_name,
+                            is_regeneration=music_out.exists(),
+                        )
+                        if res_m.output_path.suffix.lower() == ".mp3":
+                            try:
+                                ensure_mp3_320k(res_m.output_path)
+                            except Exception:
+                                pass
+                        results.append(
+                            GateItemResult(
+                                item_id=item_id,
+                                status="GENERATED",
+                                output_path=res_m.output_path,
+                                account_id=res_m.account_id,
+                            )
+                        )
+                    except (
+                        FlowExecutionError,
+                        AllAccountsNeedAuthError,
+                        AllAccountsExhaustedError,
+                    ) as exc:
+                        results.append(
+                            GateItemResult(
+                                item_id=item_id,
+                                status="FAILED",
+                                output_path=music_out,
+                                message=str(exc),
+                            )
+                        )
 
         # 2) SFX híbrido (Caché -> Librería local -> ElevenLabs en cascada por todas las keys)
         if step in ("sfx", "all"):

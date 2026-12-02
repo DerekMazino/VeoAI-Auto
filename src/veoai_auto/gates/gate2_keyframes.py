@@ -45,12 +45,15 @@ class Gate2Keyframes:
         planned: List[PlannedItem] = []
 
         for scene in scenes:
+            if not ctx.should_run_scene(scene.scene_id):
+                continue
+            force_scene = ctx.effective_force_for_scene(scene.scene_id)
             start_out = paths.keyframes_dir / f"{scene.scene_id}_start.png"
             planned.append(
                 PlannedItem(
                     item_id=f"{scene.scene_id}_start",
                     output_path=start_out,
-                    cached=is_cached(start_out, force=ctx.force),
+                    cached=is_cached(start_out, force=force_scene),
                     estimated_credits=1,
                     description=f"Keyframe inicial ({ctx.keyframe_aspect_ratio.value})",
                 )
@@ -61,7 +64,7 @@ class Gate2Keyframes:
                     PlannedItem(
                         item_id=f"{scene.scene_id}_end",
                         output_path=end_out,
-                        cached=is_cached(end_out, force=ctx.force),
+                        cached=is_cached(end_out, force=force_scene),
                         estimated_credits=1,
                         description=f"Keyframe final ({ctx.keyframe_aspect_ratio.value})",
                     )
@@ -77,11 +80,14 @@ class Gate2Keyframes:
         results: List[GateItemResult] = []
 
         for scene in scenes:
+            if not ctx.should_run_scene(scene.scene_id):
+                continue
+            force_scene = ctx.effective_force_for_scene(scene.scene_id)
             refs, missing_refs = self._resolve_refs(paths, scene)
             start_out = paths.keyframes_dir / f"{scene.scene_id}_start.png"
             fallback_copy = paths.video_dir / f"{scene.scene_id}.png"
 
-            if missing_refs and not is_cached(start_out, force=ctx.force):
+            if missing_refs and not is_cached(start_out, force=force_scene):
                 results.append(
                     GateItemResult(
                         item_id=f"{scene.scene_id}_start",
@@ -105,7 +111,7 @@ class Gate2Keyframes:
                 )
                 continue
 
-            if is_cached(start_out, force=ctx.force):
+            if is_cached(start_out, force=force_scene):
                 results.append(
                     GateItemResult(
                         item_id=f"{scene.scene_id}_start",
@@ -120,6 +126,7 @@ class Gate2Keyframes:
                     aspect_ratio=ctx.keyframe_aspect_ratio,
                     reference_images=refs,
                     variations=1,
+                    flow_project_name=f"{paths.project_name} - C2 Keyframes",
                 )
                 try:
                     res = ctx.executor.execute(
@@ -149,12 +156,12 @@ class Gate2Keyframes:
                     )
                     continue
 
-            if start_out.exists() and (not fallback_copy.exists() or ctx.force):
+            if start_out.exists() and (not fallback_copy.exists() or force_scene):
                 shutil.copy2(start_out, fallback_copy)
 
             if scene.flow_mode == "Start-to-End" and scene.end_prompt:
                 end_out = paths.keyframes_dir / f"{scene.scene_id}_end.png"
-                if is_cached(end_out, force=ctx.force):
+                if is_cached(end_out, force=force_scene):
                     results.append(
                         GateItemResult(
                             item_id=f"{scene.scene_id}_end",
@@ -170,6 +177,7 @@ class Gate2Keyframes:
                         aspect_ratio=ctx.keyframe_aspect_ratio,
                         reference_images=end_refs,
                         variations=1,
+                        flow_project_name=f"{paths.project_name} - C2 Keyframes",
                     )
                     try:
                         res_end = ctx.executor.execute(

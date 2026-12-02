@@ -37,26 +37,27 @@ Consolidación aprobada del flujo completo:
 - **Salidas:** `<output-dir>/characters/<CHAR_ID>.png`, `<output-dir>/props/<PROP_ID>.png` y `<output-dir>/locations/<LOC_ID>.png`, más índice de rutas para Compuerta 2.
 
 ### Compuerta 2 — Keyframes de Escena (`start` y `end`)
-- **Entradas:** Definición de escenas (ej. `scene_keyframes_9x16.md` o manifiesto equivalente) + imágenes de referencia de Compuerta 1 (0 a N).
+- **Entradas:** Definición de escenas (`scene_keyframes_9x16.md` para Shorts o `scene_keyframes_16x9.md` para Long-Form) + imágenes de referencia de Compuerta 1 (0 a N).
 - **Proceso:**
-  - Por cada escena (`S_XX`), extraer modo (`1 Keyframe` o `2 Keyframes / Start-to-End`), referencias vinculadas (`CHAR_XX`, `PROP_XX`, `LOC_XX`), prompt inicial y prompt final (si aplica).
-  - Subir/adjuntar referencias existentes en disco a Google Flow y generar `<S_ID>_start.png`.
-  - Crear copia de compatibilidad `<S_ID>.png` si se requiere fallback Ken Burns.
-  - Si es `Start-to-End` con `end_prompt`, generar `<S_ID>_end.png` adjuntando `<S_ID>_start.png` y las referencias para preservar continuidad visual anti-morphing.
-- **Salidas:** `<output-dir>/video/keyframes/<S_ID>_start.png`, `<S_ID>_end.png` (cuando aplique) y `<output-dir>/video/<S_ID>.png`.
+  - Por cada escena (`S_XX` o `L_XX`), extraer modo (`1 Keyframe` o `2 Keyframes / Start-to-End`), tier visual (`HERO_VEO` vs `STATIC_25D`), referencias vinculadas (`CHAR_XX`, `PROP_XX`, `LOC_XX`), prompt inicial y prompt final (si aplica).
+  - En proyectos Long-Form (`--project-type long` o detección automática), usar `16:9` (`AspectRatio.LANDSCAPE`) automáticamente.
+  - Subir/adjuntar referencias existentes en disco a Google Flow y generar `<ID>_start.png`.
+  - Crear copia de compatibilidad `<ID>.png` si se requiere fallback Ken Burns 2.5D.
+  - Si es `Start-to-End` con `end_prompt`, generar `<ID>_end.png` adjuntando `<ID>_start.png` y las referencias para preservar continuidad visual anti-morphing.
+- **Salidas:** `<output-dir>/video/keyframes/<ID>_start.png`, `<ID>_end.png` (cuando aplique) y `<output-dir>/video/<ID>.png`.
 
 ### Compuerta 3 — Animación de Escenas (Video)
 - **Entradas:** Keyframes de Compuerta 2 + `motion_prompt` por escena.
 - **Proceso:**
-  - Procesar solo escenas con `motion_prompt` y omitir si `<S_ID>.mp4` ya existe (`> 0` bytes).
-  - Localizar `<S_ID>_start.png` (o fallback `<S_ID>.png`).
-  - Seleccionar modo en Google Flow según `--video-mode` (`fast`, `standard`, `mixed`).
+  - Procesar solo escenas `HERO_VEO` con `motion_prompt` (omitiendo escenas `STATIC_25D` para que Compuerta 5 las anime con Ken Burns 2.5D) y omitir si `<ID>.mp4` ya existe (`> 0` bytes).
+  - Localizar `<ID>_start.png` (o fallback `<ID>.png`).
+  - Seleccionar modo en Google Flow según `--video-mode` (`fast`, `standard`, `mixed`) y relación `9:16` (Shorts) o `16:9` (Long-Form).
   - Enviar start frame (y end frame si es `Start-to-End`) + `motion_prompt` a Google Flow.
-  - Hacer polling hasta completar y descargar `<S_ID>.mp4`. Si falla, registrar advertencia para que el montaje use Ken Burns 2.5D.
-- **Salidas:** `<output-dir>/video/<S_ID>.mp4`.
+  - Hacer polling hasta completar y descargar `<ID>.mp4`. Si falla, registrar advertencia para que el montaje use Ken Burns 2.5D.
+- **Salidas:** `<output-dir>/video/<ID>.mp4`.
 
 ### Compuerta 4 — Audio
-- **Entradas:** Guion sonoro (`sound_script.md`) en el directorio del proyecto.
+- **Entradas:** Guion sonoro (`sound_script.md` con tope `<= 1,100` chars en Shorts, o `sound_script_long.md` con tope `<= 8,500` chars y 4 actos musicales en Long-Form).
 - **Proceso (heredado de `Spec_2.md`):**
   - Normalización de texto hablado y control de presupuesto de caracteres (`MAX_CREDITS_PER_SHORT` configurable).
   - Locución por escena con pool de keys ElevenLabs / fallback `edge-tts` (con sanitización de etiquetas SSML `<break .../>`), midiendo duración exacta con `ffprobe` -> `scene_durations.json` y concatenando `voiceover_master.mp3`.

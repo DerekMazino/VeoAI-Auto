@@ -85,6 +85,19 @@ class ExecutionContext:
     video_aspect_ratio: AspectRatio = AspectRatio.PORTRAIT
     gcp_project: Optional[str] = None
     audio_step: str = "all"
+    scenes_filter: Optional[List[str]] = None
+    is_long_form: bool = False
+
+    def should_run_scene(self, scene_id: str) -> bool:
+        """Retorna True si la escena está incluida en `--scene` (o si no hay filtro)."""
+        if not self.scenes_filter:
+            return True
+        normalized = {s.strip().upper() for s in self.scenes_filter if s.strip()}
+        return scene_id.strip().upper() in normalized
+
+    def effective_force_for_scene(self, scene_id: str) -> bool:
+        """Regenera automáticamente escenas pedidas explícitamente vía `--scene`."""
+        return self.force or (bool(self.scenes_filter) and self.should_run_scene(scene_id))
 
 
 class BaseGate(Protocol):
