@@ -84,6 +84,7 @@ class ImageRequest(BaseModel):
     source_image: Optional[Path] = None
     variations: int = Field(default=1, ge=1, le=4)
     flow_project_name: Optional[str] = None
+    collection_name: Optional[str] = None
 
     @field_validator("model_name")
     @classmethod
@@ -126,6 +127,7 @@ class VideoRequest(BaseModel):
     extend_from_video: Optional[Path] = None
     variations: int = Field(default=1, ge=1, le=4)
     flow_project_name: Optional[str] = None
+    collection_name: Optional[str] = None
 
     @field_validator("model_name")
     @classmethod
@@ -166,14 +168,10 @@ class VideoRequest(BaseModel):
         return VideoMode.FAST
 
     def resolved_model_name(self) -> str:
-        """Retorna el modelo vigente a usar en Google Flow."""
+        """Retorna el modelo vigente a usar en Google Flow (por defecto Veo 3.1 - Lite)."""
         if self.model_name:
             return self.model_name
-        return (
-            "Veo 3.1 - Lite"
-            if self.effective_mode() == VideoMode.FAST
-            else "Omni 1.2 Flash"
-        )
+        return "Veo 3.1 - Lite"
 
 
 class MusicRequest(BaseModel):

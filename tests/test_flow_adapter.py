@@ -70,7 +70,7 @@ def test_video_request_effective_mode_mixed(tmp_path: Path) -> None:
         end_frame=e_frame,
     )
     assert req_start_end.effective_mode() == VideoMode.STANDARD
-    assert req_start_end.resolved_model_name() == "Omni 1.2 Flash"
+    assert req_start_end.resolved_model_name() == "Veo 3.1 - Lite"
     assert req_start_end.resolution.value == "1080p"
 
     # Modelos deprecados o próximos a ser removidos deben ser rechazados

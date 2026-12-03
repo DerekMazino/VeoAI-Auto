@@ -206,3 +206,11 @@ def test_long_form_paths_parsers_gates_and_ffmpeg(tmp_path: Path, monkeypatch) -
     assert "scale=1920:1080" in joined
     assert "s=1920x1080" in joined
     assert "concat=n=4:v=0:a=1" in joined
+
+    # Validar que state.json en formato largo acepte STATIC_25D sin motion_prompt y >1100 chars
+    (ep / "state.json").write_text(
+        '{"project_config": {"format": "long_form"}}',
+        encoding="utf-8",
+    )
+    assert paths.validate_gate_inputs([2, 3, 4]) == []
+

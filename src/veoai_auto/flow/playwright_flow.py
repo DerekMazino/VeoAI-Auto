@@ -75,6 +75,7 @@ class PlaywrightFlowSession:
         self._image_timeout = image_timeout
         self._keep_projects = keep_projects
         self._current_project_key: Optional[str] = None
+        self._current_project_root_url: Optional[str] = None
         self._page = browser_ctx.pages[0] if browser_ctx.pages else browser_ctx.new_page()
 
     def _rename_current_project(self, title: str) -> None:
@@ -149,10 +150,79 @@ class PlaywrightFlowSession:
             if project_name:
                 self._rename_current_project(project_name)
                 self._current_project_key = project_name
+            self._current_project_root_url = self._page.url.split("/collection/")[0]
         elif project_name and self._current_project_key is None:
             self._rename_current_project(project_name)
             self._current_project_key = project_name
+            self._current_project_root_url = self._page.url.split("/collection/")[0]
+        elif self._current_project_root_url is None and "/project/" in self._page.url:
+            self._current_project_root_url = self._page.url.split("/collection/")[0]
         return self._page.url if "/project/" in self._page.url else None
+
+    def _enter_new_collection(self, collection_name: Optional[str]) -> None:
+        """Crea y entra a una colección aislada por escena dentro del proyecto actual."""
+        if not collection_name or "/project/" not in self._page.url:
+            return
+        try:
+            # Si venimos de otra colección, regresar a la raíz del proyecto
+            if "/collection/" in self._page.url:
+                back_btn = self._page.locator("button:has-text('arrow_back')").first
+                if back_btn.is_visible(timeout=2_000):
+                    back_btn.click()
+                    self._page.wait_for_timeout(1_500)
+                if "/collection/" in self._page.url and self._current_project_root_url:
+                    self._page.goto(
+                        self._current_project_root_url,
+                        wait_until="domcontentloaded",
+                        timeout=30_000,
+                    )
+                    self._page.wait_for_timeout(2_500)
+
+            self._dismiss_overlays()
+            add_menu = self._find_first_locator(
+                (
+                    "button[aria-label*='Menú para añadir' i]",
+                    "button[aria-label*='Add media' i]",
+                ),
+                timeout_ms=3_000,
+            )
+            if add_menu is None:
+                return
+            add_menu.click(timeout=3_000)
+            self._page.wait_for_timeout(500)
+            new_col = self._find_first_locator(
+                (
+                    ".cdk-overlay-container [role='menuitem']:has-text('Nueva colección')",
+                    ".cdk-overlay-container [role='menuitem']:has-text('New collection')",
+                    ".cdk-overlay-container button:has-text('Nueva colección')",
+                    ".cdk-overlay-container button:has-text('New collection')",
+                ),
+                timeout_ms=2_500,
+            )
+            if new_col is None:
+                self._dismiss_overlays()
+                return
+            new_col.click(timeout=3_000)
+            self._page.wait_for_timeout(1_200)
+
+            untitled = self._find_first_locator(
+                (
+                    "span.title-text:has-text('Colección sin título')",
+                    "span.title-text:has-text('Untitled collection')",
+                ),
+                timeout_ms=3_000,
+            )
+            if untitled is not None:
+                untitled.click(force=True)
+                try:
+                    self._page.wait_for_url("**/collection/**", timeout=12_000)
+                except Exception:
+                    pass
+                self._page.wait_for_timeout(1_500)
+                if "/collection/" in self._page.url:
+                    self._rename_current_project(collection_name)
+        except Exception:
+            self._dismiss_overlays()
 
     def _delete_current_project(self, project_url: Optional[str] = None) -> None:
         """Elimina de forma best-effort el proyecto temporal en Flow tras descargar el resultado."""
@@ -374,22 +444,73 @@ class PlaywrightFlowSession:
         except Exception:
             pass
 
+    def _search_or_upload_in_modal(self, file_path: Path) -> None:
+        """Busca `file_path.name` en el modal abierto; si no existe, lo sube y lo selecciona."""
+        search_selectors = (
+            ".cdk-overlay-container input[aria-label*='Buscar' i]",
+            ".cdk-overlay-container input[placeholder*='Buscar' i]",
+            ".cdk-overlay-container input[aria-label*='Search' i]",
+            ".cdk-overlay-container input[placeholder*='Search' i]",
+        )
+        file_name = file_path.name
+
+        def _search_and_find() -> Any:
+            sbox = self._find_first_locator(search_selectors, timeout_ms=2_000)
+            if sbox is not None:
+                sbox.fill(file_name)
+                self._page.wait_for_timeout(600)
+            cand = self._page.locator(
+                f".cdk-overlay-container button:has-text('{file_name}')"
+            ).first
+            try:
+                if cand.is_visible(timeout=1_500):
+                    return cand
+            except Exception:
+                pass
+            return None
+
+        match_btn = _search_and_find()
+        if match_btn is None:
+            upload_btn = self._find_first_locator(UPLOAD_MEDIA_SELECTORS, timeout_ms=4_000)
+            if upload_btn is None:
+                raise FlowExecutionError(
+                    f"No se encontró '{file_name}' ni el botón de subida en el modal de Flow."
+                )
+            with self._page.expect_file_chooser(timeout=15_000) as fc_info:
+                upload_btn.click()
+            fc_info.value.set_files([str(file_path.expanduser().resolve())])
+            self._page.wait_for_timeout(800)
+            self._accept_upload_rights_modal()
+            for _ in range(40):
+                overlay_text = (
+                    self._page.locator(".cdk-overlay-container").inner_text() or ""
+                ).lower()
+                if "subiendo" not in overlay_text and "uploading" not in overlay_text:
+                    break
+                self._page.wait_for_timeout(500)
+            match_btn = _search_and_find()
+
+        if match_btn is not None:
+            match_btn.click(timeout=3_000)
+            self._page.wait_for_timeout(500)
+
+        add_to_prompt = self._find_first_locator(
+            (
+                ".cdk-overlay-container button:has-text('Añadir a petición')",
+                ".cdk-overlay-container button:has-text('Add to prompt')",
+            ),
+            timeout_ms=2_500,
+        )
+        if add_to_prompt is not None:
+            add_to_prompt.click(timeout=3_000)
+            self._page.wait_for_timeout(800)
+        self._dismiss_overlays()
+
     def _upload_files(self, files: List[Path]) -> None:
         self._clear_prompt_attachments()
         if not files:
             return
-        resolved_list = [str(p.expanduser().resolve()) for p in files]
-        file_input = self._page.locator(FILE_INPUT_SELECTOR).first
-        try:
-            if file_input.count() > 0:
-                file_input.set_input_files(resolved_list)
-                self._page.wait_for_timeout(1_500)
-                self._accept_upload_rights_modal()
-                return
-        except Exception:
-            pass
-
-        for single_file in resolved_list:
+        for file_path in files:
             self._dismiss_overlays()
             self._page.wait_for_timeout(400)
             add_btn = self._find_first_locator(
@@ -411,46 +532,7 @@ class PlaywrightFlowSession:
                 add_btn = add_btns[-1]
             add_btn.click()
             self._page.wait_for_timeout(600)
-
-            upload_btn = self._find_first_locator(UPLOAD_MEDIA_SELECTORS, timeout_ms=4_000)
-            if upload_btn is None:
-                raise FlowExecutionError(
-                    "No se encontró la opción 'Subir archivo multimedia' en Flow."
-                )
-
-            with self._page.expect_file_chooser(timeout=15_000) as fc_info:
-                upload_btn.click()
-            fc_info.value.set_files([single_file])
-            self._page.wait_for_timeout(800)
-            self._accept_upload_rights_modal()
-
-            # Esperar a que termine de subir y confirmar "Añadir a petición"
-            for _ in range(40):
-                overlay_text = (
-                    self._page.locator(".cdk-overlay-container").inner_text() or ""
-                ).lower()
-                if "subiendo" not in overlay_text and "uploading" not in overlay_text:
-                    break
-                self._page.wait_for_timeout(500)
-
-            add_to_prompt = self._find_first_locator(
-                (
-                    ".cdk-overlay-container button:has-text('Añadir a petición')",
-                    ".cdk-overlay-container button:has-text('Add to prompt')",
-                ),
-                timeout_ms=5_000,
-            )
-            if add_to_prompt is not None:
-                add_to_prompt.click()
-                self._page.wait_for_timeout(1_000)
-
-            # Asegurar que no quede backdrop bloqueando el editor
-            try:
-                if self._page.locator(".cdk-overlay-backdrop-showing").count() > 0:
-                    self._page.keyboard.press("Escape")
-                    self._page.wait_for_timeout(500)
-            except Exception:
-                pass
+            self._search_or_upload_in_modal(file_path)
 
     def _configure_settings(
         self,
@@ -479,6 +561,21 @@ class PlaywrightFlowSession:
                 self._page.wait_for_timeout(400)
             except Exception:
                 pass
+
+        if media_kind == "video":
+            frames_btn = self._find_first_locator(
+                (
+                    ".cdk-overlay-container button:has-text('Fotogramas')",
+                    ".cdk-overlay-container button:has-text('Frames')",
+                ),
+                timeout_ms=2_000,
+            )
+            if frames_btn is not None:
+                try:
+                    frames_btn.click(timeout=3_000)
+                    self._page.wait_for_timeout(400)
+                except Exception:
+                    pass
 
         if model_name:
             model_dd = self._page.locator(
@@ -642,63 +739,89 @@ class PlaywrightFlowSession:
     ) -> bool:
         """Descarga el video en resolución mejorada (1080p/4K) desde el menú de la tarjeta."""
         if resolution == "720p":
-            return False
-        target_label = "4K" if resolution.lower() == "4k" else "1080p"
+            tiers = (
+                (
+                    (
+                        ".cdk-overlay-container [role='menuitem']:has-text('720p')",
+                        ".cdk-overlay-container button:has-text('720p')",
+                        ".cdk-overlay-container [role='menuitem']:has-text('Tamaño original')",
+                        ".cdk-overlay-container [role='menuitem']:has-text('Original size')",
+                    ),
+                    45_000,
+                ),
+            )
+        else:
+            target_label = "4K" if resolution.lower() == "4k" else "1080p"
+            tiers = (
+                (
+                    (
+                        f".cdk-overlay-container [role='menuitem']:has-text('{target_label}')",
+                        f".cdk-overlay-container button:has-text('{target_label}')",
+                    ),
+                    90_000,
+                ),
+                (
+                    (
+                        ".cdk-overlay-container [role='menuitem']:has-text('720p')",
+                        ".cdk-overlay-container button:has-text('720p')",
+                        ".cdk-overlay-container [role='menuitem']:has-text('Tamaño original')",
+                        ".cdk-overlay-container [role='menuitem']:has-text('Original size')",
+                    ),
+                    45_000,
+                ),
+            )
         try:
             vid_loc = self._page.locator(
                 f"video[src='{video_url}'], video:has(source[src='{video_url}'])"
             ).first
             if vid_loc.count() == 0:
                 return False
+            vid_loc.scroll_into_view_if_needed()
+            self._page.wait_for_timeout(300)
             card = vid_loc.locator("xpath=ancestor::*[.//button[contains(.,'more_vert')]][1]")
             if card.count() == 0:
                 return False
-            card.hover()
-            self._page.wait_for_timeout(400)
-            more_btn = card.locator("button:has-text('more_vert')").first
-            if not more_btn.is_visible(timeout=2_000):
-                return False
-            more_btn.click()
-            self._page.wait_for_timeout(500)
-            dl_item = self._find_first_locator(
-                (
-                    ".cdk-overlay-container button:has-text('Descargar')",
-                    ".cdk-overlay-container button:has-text('Download')",
-                    ".cdk-overlay-container [role='menuitem']:has-text('Descargar')",
-                    ".cdk-overlay-container [role='menuitem']:has-text('Download')",
-                ),
-                timeout_ms=2_000,
-            )
-            if dl_item is None:
-                self._close_overlay()
-                return False
-            dl_item.hover()
-            self._page.wait_for_timeout(500)
-            res_opt = self._find_first_locator(
-                (
-                    f".cdk-overlay-container [role='menuitem']:has-text('{target_label}')",
-                    f".cdk-overlay-container button:has-text('{target_label}')",
-                ),
-                timeout_ms=1_500,
-            )
-            if res_opt is None:
-                dl_item.click()
-                self._page.wait_for_timeout(600)
-                res_opt = self._find_first_locator(
-                    (
-                        f".cdk-overlay-container [role='menuitem']:has-text('{target_label}')",
-                        f".cdk-overlay-container button:has-text('{target_label}')",
-                    ),
-                    timeout_ms=1_500,
-                )
-            if res_opt is None:
-                self._close_overlay()
-                return False
-            with self._page.expect_download(timeout=90_000) as dl_info:
-                res_opt.click()
-            dl_info.value.save_as(str(output_path))
-            self._close_overlay()
-            return output_path.exists() and output_path.stat().st_size > 0
+            for tier_selectors, tier_timeout in tiers:
+                try:
+                    card.hover()
+                    self._page.wait_for_timeout(400)
+                    more_btn = card.locator("button:has-text('more_vert')").first
+                    if not more_btn.is_visible(timeout=2_000):
+                        continue
+                    more_btn.click()
+                    self._page.wait_for_timeout(500)
+                    dl_item = self._find_first_locator(
+                        (
+                            ".cdk-overlay-container button:has-text('Descargar')",
+                            ".cdk-overlay-container button:has-text('Download')",
+                            ".cdk-overlay-container [role='menuitem']:has-text('Descargar')",
+                            ".cdk-overlay-container [role='menuitem']:has-text('Download')",
+                        ),
+                        timeout_ms=2_000,
+                    )
+                    if dl_item is None:
+                        self._close_overlay()
+                        continue
+                    dl_item.hover()
+                    self._page.wait_for_timeout(500)
+                    res_opt = self._find_first_locator(tier_selectors, timeout_ms=1_500)
+                    if res_opt is None:
+                        dl_item.click()
+                        self._page.wait_for_timeout(600)
+                        res_opt = self._find_first_locator(tier_selectors, timeout_ms=1_500)
+                    if res_opt is None:
+                        self._close_overlay()
+                        continue
+                    with self._page.expect_download(timeout=tier_timeout) as dl_info:
+                        res_opt.click()
+                    dl_info.value.save_as(str(output_path))
+                    self._close_overlay()
+                    if output_path.exists() and output_path.stat().st_size > 0:
+                        return True
+                except Exception:
+                    self._close_overlay()
+                    continue
+            return False
         except Exception:
             self._close_overlay()
             return False
@@ -883,6 +1006,7 @@ class PlaywrightFlowSession:
         """Genera una imagen en Google Flow y la descarga a `request.output_path`."""
         request.validate_files()
         self._ensure_flow_ready(project_name=request.flow_project_name)
+        self._enter_new_collection(request.collection_name)
         self._configure_settings(
             media_kind="image",
             ratio_value=request.aspect_ratio.value,
@@ -902,10 +1026,28 @@ class PlaywrightFlowSession:
             media_kind="image",
         )
 
+    def _attach_video_frame(self, slot: str, frame_path: Path) -> None:
+        """Adjunta `frame_path` al slot `Inicio`/`Fin` usando el modal y su buscador por nombre."""
+        self._dismiss_overlays()
+        slot_selectors = (
+            ("button:has-text('Inicio')", "button:has-text('Start')")
+            if slot == "start"
+            else ("button:has-text('Fin')", "button:has-text('End')")
+        )
+        slot_btn = self._page.locator(", ".join(slot_selectors)).last
+        if not slot_btn.is_visible(timeout=3_000):
+            raise FlowExecutionError(
+                f"No se encontró el botón '{slot}' en modo Fotogramas de Google Flow."
+            )
+        slot_btn.click(timeout=3_000)
+        self._page.wait_for_timeout(800)
+        self._search_or_upload_in_modal(frame_path)
+
     def generate_video(self, request: VideoRequest) -> FlowResult:
         """Genera o extiende un video en Google Flow y lo descarga a `request.output_path`."""
         request.validate_files()
         self._ensure_flow_ready(project_name=request.flow_project_name)
+        self._enter_new_collection(request.collection_name)
         self._configure_settings(
             media_kind="video",
             ratio_value=request.aspect_ratio.value,
@@ -913,14 +1055,13 @@ class PlaywrightFlowSession:
             model_name=request.resolved_model_name(),
         )
 
-        uploads: List[Path] = []
+        self._clear_prompt_attachments()
         if request.start_frame is not None:
-            uploads.append(request.start_frame)
+            self._attach_video_frame("start", request.start_frame)
         if request.end_frame is not None:
-            uploads.append(request.end_frame)
+            self._attach_video_frame("end", request.end_frame)
         if request.extend_from_video is not None:
-            uploads.append(request.extend_from_video)
-        self._upload_files(uploads)
+            self._upload_files([request.extend_from_video])
 
         return self._trigger_generation_and_download(
             prompt=request.prompt,

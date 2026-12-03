@@ -47,7 +47,7 @@ El CLI debe exponer subcomandos claros agrupados por dominio:
 ### [RF-CLI-05] Validación Temprana Offline y Cruce con `state.json`
 - Antes de emitir peticiones remotas:
   - Verificar que `--input-dir` / archivos de entrada existan y sean legibles.
-  - Si existe `state.json` en el directorio del proyecto/episodio, cruzar automáticamente los IDs parseados de `character_sheets.md` (excluyendo personajes `NOT_APPLICABLE_VOICE_ONLY`), `object_sheets.md`, `scene_keyframes_9x16.md` y `sound_script.md` contra `state.json`, etiquetando cualquier discrepancia con `[AGENTE 4]` o `[AGENTE 5]`.
+  - Si existe `state.json` en el directorio del proyecto/episodio, cruzar automáticamente los IDs parseados de `character_sheets.md` (excluyendo personajes `NOT_APPLICABLE_VOICE_ONLY` / `CHAR_01`), `object_sheets.md`, `scene_keyframes_9x16.md` (o `scene_keyframes_16x9.md` en Long-Form, donde las escenas `STATIC_25D` no requieren `Motion Prompt`) y `sound_script.md` (o `sound_script_long.md` con tope `<= 8,500` chars) contra `state.json`, etiquetando cualquier discrepancia con `[AGENTE 4]` o `[AGENTE 5]`.
   - Validar extensiones y tipos MIME de imágenes de entrada (PNG, JPEG, WebP).
   - Validar relaciones de aspecto permitidas (`1:1`, `9:16`, `16:9` según soporte del motor).
   - Verificar que exista al menos una cuenta activa en el pool (o informar claramente qué falta).

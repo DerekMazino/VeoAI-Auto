@@ -116,6 +116,7 @@ class Gate3Video:
                 end_frame=end_frame,
                 variations=1,
                 flow_project_name=f"{paths.project_name} - C3 Videos",
+                collection_name=scene.scene_id,
             )
             try:
                 eff_model = req.resolved_model_name()

@@ -264,14 +264,19 @@ class WorkspacePaths:
 
         if 2 in gate_set or 3 in gate_set:
             try:
+                is_long = self.is_long_form_project()
                 scenes = parse_scene_keyframes(self.scene_keyframes)
                 scene_ids = [s.scene_id for s in scenes]
                 if expected_scenes and scene_ids != expected_scenes:
                     errs.append(
-                        f"[AGENTE 4] scene_keyframes_9x16.md parseó {scene_ids} != esperado {expected_scenes}"
+                        f"[AGENTE 4] {self.scene_keyframes.name} parseó {scene_ids} != esperado {expected_scenes}"
                     )
                 for s in scenes:
-                    if not s.start_prompt or not s.motion_prompt:
+                    if not s.start_prompt:
+                        errs.append(
+                            f"[AGENTE 4] Escena {s.scene_id} sin start_prompt"
+                        )
+                    elif s.visual_tier != "STATIC_25D" and not s.motion_prompt and not is_long:
                         errs.append(
                             f"[AGENTE 4] Escena {s.scene_id} sin start_prompt o motion_prompt"
                         )
@@ -280,20 +285,22 @@ class WorkspacePaths:
 
         if 4 in gate_set:
             try:
-                sound = parse_sound_script(self.sound_script)
+                is_long = self.is_long_form_project()
+                max_chars = 8500 if is_long else 1100
+                sound = parse_sound_script(self.sound_script, max_credits=max_chars)
                 if expected_scenes and len(sound.scenes) != len(expected_scenes):
                     errs.append(
-                        f"[AGENTE 5] sound_script.md parseó {len(sound.scenes)} escenas != {len(expected_scenes)}"
+                        f"[AGENTE 5] {self.sound_script.name} parseó {len(sound.scenes)} escenas != {len(expected_scenes)}"
                     )
-                if not (0 < sound.total_characters <= 1100):
+                if not (0 < sound.total_characters <= max_chars):
                     errs.append(
-                        f"[AGENTE 5] Total caracteres voz fuera de rango (1..1100): {sound.total_characters}"
+                        f"[AGENTE 5] Total caracteres voz fuera de rango (1..{max_chars}): {sound.total_characters}"
                     )
-                if not sound.lyria_prompt:
-                    errs.append("[AGENTE 5] sound_script.md sin prompt de Lyria en ## 2")
-                if expected_scenes and len(sound.sfx_cues) != len(expected_scenes):
+                if not sound.lyria_prompt and not sound.music_tracks:
+                    errs.append(f"[AGENTE 5] {self.sound_script.name} sin prompt musical en ## 2")
+                if not is_long and expected_scenes and len(sound.sfx_cues) != len(expected_scenes):
                     errs.append(
-                        f"[AGENTE 5] sound_script.md parseó {len(sound.sfx_cues)} SFX != {len(expected_scenes)}"
+                        f"[AGENTE 5] {self.sound_script.name} parseó {len(sound.sfx_cues)} SFX != {len(expected_scenes)}"
                     )
             except Exception as exc:
                 errs.append(f"[AGENTE 5] {exc}")
