@@ -150,3 +150,43 @@ def test_gate4_music_uses_flow_music_executor(tmp_path: Path, monkeypatch) -> No
     assert music_calls == ["Dark ambient pulse"]
     assert (paths.audio_dir / "music_lyria.mp3").read_bytes() == b"MP3_FLOW_MUSIC"
 
+
+def test_normalize_audio_loudness_two_pass(tmp_path: Path, monkeypatch) -> None:
+    import subprocess
+    from veoai_auto.media.ffmpeg_ops import normalize_audio_loudness
+
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if "-f" in cmd and "null" in cmd:
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout="",
+                stderr=(
+                    '{\n'
+                    '  "input_i" : "-19.29",\n'
+                    '  "input_tp" : "-6.07",\n'
+                    '  "input_lra" : "6.20",\n'
+                    '  "input_thresh" : "-29.50",\n'
+                    '  "target_offset" : "0.42"\n'
+                    '}\n'
+                ),
+            )
+        return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    in_mp4 = tmp_path / "raw.mp4"
+    out_mp4 = tmp_path / "master.mp4"
+    in_mp4.write_bytes(b"mp4")
+
+    normalize_audio_loudness("ffmpeg", in_mp4, out_mp4)
+    assert len(calls) == 2
+    assert "loudnorm=I=-14.0:TP=-1.5:LRA=11.0:print_format=json" in calls[0]
+    assert "-c:v" in calls[1] and "copy" in calls[1]
+    pass2_str = " ".join(calls[1])
+    assert "measured_I=-19.29" in pass2_str
+    assert "measured_TP=-6.07" in pass2_str
+    assert "linear=true" in pass2_str
+

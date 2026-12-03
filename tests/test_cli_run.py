@@ -34,7 +34,7 @@ def test_cli_run_dry_run_json(tmp_path: Path, monkeypatch) -> None:
     assert res.exit_code == 0, res.output
     data = json.loads(res.output)
     assert data["dry_run"] is True
-    assert data["total_estimated_credits"] == 12  # 1 ref + 1 kf + 10 video
+    assert data["total_estimated_credits"] == 10  # 0 ref + 0 kf + 10 video
     assert data["pool_available_credits"] == 50
     assert data["sufficient_credits"] is True
 

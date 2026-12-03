@@ -190,6 +190,7 @@ def run_command(
         flow_adapter=adapter,
         headless=not headed,
         allow_reserved=use_reserved,
+        prefer_reserved=is_long,
         approval_callback=_ask_primary,
     )
     ctx = ExecutionContext(

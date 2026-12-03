@@ -49,8 +49,9 @@ El subcomando `accounts` debe permitir:
 ### [RF-ACC-03] Selección Inteligente, Protección de Cuenta Principal y Reserva
 - Antes de ejecutar una operación de imagen o video con costo estimado $C$:
   - Filtrar cuentas con `status == ACTIVE` y `credits_remaining >= C`.
-  - **Protección de cuenta principal (`reserved_for_long_form`):** En Shorts (por defecto), solo se seleccionan cuentas alternativas (`reserved_for_long_form == False`).
-  - Solo si **todas** las cuentas alternativas están agotadas y se cuenta con **aprobación explícita** (confirmación interactiva en consola o flag `--allow-primary` / `--project-type long`, o formato `long_form` en configuración del proyecto), se habilita el uso de la cuenta reservada.
+  - **Protección y prioridad de cuenta principal (`reserved_for_long_form`):**
+    - En **Shorts** (por defecto), solo se seleccionan cuentas alternativas (`reserved_for_long_form == False`). Solo si **todas** las cuentas alternativas están agotadas y se cuenta con **aprobación explícita** (confirmación interactiva en consola o flag `--allow-primary`), se habilita el uso de la cuenta reservada.
+    - En **Videos Largos** (`--project-type long` o formato `long_form` en configuración del proyecto), se priorizan directamente las cuentas reservadas (`reserved_for_long_form == True`, ej. `flow_main`) antes de recurrir a las cuentas alternativas como respaldo.
   - Seleccionar la cuenta siguiendo la política configurada (`drain_first` por defecto).
 
 ### [RF-ACC-04] Rotación Automática por Agotamiento de Créditos (Failover)
@@ -79,7 +80,7 @@ El subcomando `accounts` debe permitir:
 ## 4. Decisiones Técnicas Confirmadas (`SPEC-03`)
 
 - **Ventana de Recarga:** Créditos gratuitos diarios (50) se recargan **24 horas después de la primera generación del ciclo**; cuentas `plus`/`pro`/`ultra` recargan además su cupo mensual en su `monthly_reset_day` (ej. día `27` Pro, día `9` Plus).
-- **Reserva de Cuenta Principal:** La cuenta principal (`reserved_for_long_form=True`, ej. Pro 1,000 créditos/mes) se reserva para videos largos (`--project-type long`); en Shorts solo se usa si las cuentas alternativas se agotan y el usuario lo aprueba (prompt interactivo o `--allow-primary`).
+- **Reserva y Prioridad de Cuenta Principal:** La cuenta principal (`reserved_for_long_form=True`, ej. Pro 1,000 créditos/mes) se reserva y **se prioriza primero** para videos largos (`--project-type long` / `long_form`, usando cuentas alternativas solo como respaldo); en Shorts solo se usa si las cuentas alternativas se agotan y el usuario lo aprueba (prompt interactivo o `--allow-primary`).
 - **Control de Saldo y Costos:** Enfoque **híbrido en tiempo real** (detallado en [SPEC-05](./05-live-credit-tracking.md)): lectura del saldo real desde el menú del avatar en `flow.google.com` (`puntos de Google Flow` / `credits`), lectura del costo por prompt antes de generar, soporte multi-plan (`free`, `plus`, `pro`, `ultra`) y registro persistente en `credits_history.jsonl` consultable con `veoai accounts report`.
 - **Estrategia de Selección:** **`drain_first`** por defecto (consumir una cuenta hasta agotar sus créditos antes de rotar a la siguiente).
 - **Autenticación de Cuentas:** Perfiles persistentes de navegador mediante Playwright (`accounts add` abre el navegador para inicio de sesión manual único y guarda el perfil aislado por cuenta).

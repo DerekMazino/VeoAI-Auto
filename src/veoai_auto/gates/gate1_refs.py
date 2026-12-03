@@ -47,7 +47,7 @@ class Gate1References:
                     item_id=sheet.sheet_id,
                     output_path=out_path,
                     cached=is_cached(out_path, force=ctx.force),
-                    estimated_credits=1,
+                    estimated_credits=0,
                     description=f"Hoja {sheet.kind} ({ctx.ref_aspect_ratio.value})",
                 )
             )
@@ -81,7 +81,7 @@ class Gate1References:
             try:
                 res = ctx.executor.execute(
                     lambda session, _acc, r=req: session.generate_image(r),
-                    estimated_credits=1,
+                    estimated_credits=0,
                     operation_name="image",
                     model_name="Nano Banana 2.1",
                     project_name=paths.project_name,

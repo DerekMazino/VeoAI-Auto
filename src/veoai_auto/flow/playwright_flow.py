@@ -124,6 +124,22 @@ class PlaywrightFlowSession:
     def _ensure_flow_ready(
         self, force_new: bool = False, project_name: Optional[str] = None
     ) -> Optional[str]:
+        if (
+            not force_new
+            and project_name
+            and self._current_project_key == project_name
+            and self._current_project_root_url
+        ):
+            if "/project/" not in self._page.url:
+                self._page.goto(
+                    self._current_project_root_url,
+                    wait_until="domcontentloaded",
+                    timeout=30_000,
+                )
+                self._page.wait_for_timeout(2_000)
+            self._check_page_errors()
+            return self._page.url if "/project/" in self._page.url else None
+
         need_new_for_gate = bool(
             project_name
             and "/project/" in self._page.url
@@ -368,7 +384,7 @@ class PlaywrightFlowSession:
 
     def sync_credits(self) -> Optional[int]:
         """Lee el saldo real de créditos desde el menú del avatar en Google Flow."""
-        if "flow.google.com" not in self._page.url:
+        if "flow.google.com" not in self._page.url and "labs.google" not in self._page.url:
             self._page.goto(FLOW_HOME_URL, wait_until="domcontentloaded", timeout=45_000)
             self._page.wait_for_timeout(3_000)
         self._check_page_errors()
@@ -1014,6 +1030,7 @@ class PlaywrightFlowSession:
             model_name=request.model_name or "Nano Banana 2.1",
         )
 
+        self._clear_prompt_attachments()
         uploads: List[Path] = list(request.reference_images)
         if request.source_image is not None:
             uploads.append(request.source_image)

@@ -107,8 +107,12 @@ def test_reserved_account_requires_approval(tmp_path: Path) -> None:
         now=now,
     )
 
-    # While alt1 has credits, alt1 is chosen
+    # While alt1 has credits, alt1 is chosen by default; in Long-Form (prefer_reserved=True), flow_main goes first
     assert mgr.acquire_account(min_credits=1, now=now).account_id == "alt1"
+    assert (
+        mgr.acquire_account(min_credits=1, now=now, allow_reserved=True, prefer_reserved=True).account_id
+        == "flow_main"
+    )
 
     # When alt1 is exhausted, reserved account is blocked without approval
     mgr.mark_exhausted("alt1", now=now)
@@ -156,4 +160,17 @@ def test_round_robin_strategy(tmp_path: Path) -> None:
     first = mgr.acquire_account(strategy=SelectionStrategy.ROUND_ROBIN, now=now)
     second = mgr.acquire_account(strategy=SelectionStrategy.ROUND_ROBIN, now=now)
     assert {first.account_id, second.account_id} == {"acc1", "acc2"}
+
+
+def test_zero_credit_image_reuses_exhausted_account(tmp_path: Path) -> None:
+    mgr = _make_manager(tmp_path)
+    now = datetime(2026, 11, 24, 12, 0, tzinfo=timezone.utc)
+    mgr.add_account("alt1", priority=1, now=now)
+    mgr.add_account("alt2", priority=2, now=now)
+    mgr.mark_exhausted("alt1", now=now)
+
+    # Zero-credit operations (images) can still reuse alt1 even when exhausted
+    assert mgr.acquire_account(min_credits=0, now=now).account_id == "alt1"
+    # Video operations (min_credits=10) skip exhausted alt1 and pick alt2
+    assert mgr.acquire_account(min_credits=10, now=now).account_id == "alt2"
 

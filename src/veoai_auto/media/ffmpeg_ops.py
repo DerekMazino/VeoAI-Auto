@@ -335,13 +335,87 @@ def build_montage_command(
     return cmd
 
 
+def _parse_loudnorm_stats(stderr_text: str) -> Optional[Dict[str, str]]:
+    """Extrae el bloque JSON de estadísticas emitido por `loudnorm` en pasada 1."""
+    match = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", stderr_text, re.DOTALL)
+    if not match:
+        return None
+    try:
+        data = json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return None
+    required = ("input_i", "input_tp", "input_lra", "input_thresh", "target_offset")
+    if not all(k in data for k in required):
+        return None
+    return {k: str(data[k]) for k in required}
+
+
+def normalize_audio_loudness(
+    ffmpeg_bin: str,
+    input_mp4: Path,
+    output_mp4: Path,
+    target_i: float = -14.0,
+    target_tp: float = -1.5,
+    target_lra: float = 11.0,
+) -> Path:
+    """Normaliza el audio del master en 2 pasadas EBU R128 (`-c:v copy`) a -14 LUFS / -1.5 dBTP."""
+    pass1_cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-i",
+        str(input_mp4),
+        "-vn",
+        "-af",
+        f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}:print_format=json",
+        "-f",
+        "null",
+        "-",
+    ]
+    pass1 = subprocess.run(pass1_cmd, capture_output=True, text=True, check=True)
+    stats = _parse_loudnorm_stats(pass1.stderr or "")
+    if stats:
+        loudnorm_filter = (
+            f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}"
+            f":measured_I={stats['input_i']}"
+            f":measured_TP={stats['input_tp']}"
+            f":measured_LRA={stats['input_lra']}"
+            f":measured_thresh={stats['input_thresh']}"
+            f":offset={stats['target_offset']}"
+            ":linear=true:print_format=summary"
+        )
+    else:
+        loudnorm_filter = f"loudnorm=I={target_i}:TP={target_tp}:LRA={target_lra}"
+
+    pass2_cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-i",
+        str(input_mp4),
+        "-c:v",
+        "copy",
+        "-af",
+        loudnorm_filter,
+        "-c:a",
+        "aac",
+        "-b:a",
+        "320k",
+        "-ar",
+        "48000",
+        "-ac",
+        "2",
+        str(output_mp4),
+    ]
+    subprocess.run(pass2_cmd, capture_output=True, check=True)
+    return output_mp4
+
+
 def render_master_video(
     paths: WorkspacePaths,
     output_master: Path,
     subtitles_ass: Path,
     landscape: bool = False,
 ) -> Path:
-    """Ejecuta el montaje completo de Compuerta 5 con `ffmpeg`."""
+    """Ejecuta el montaje completo de Compuerta 5 con `ffmpeg` y normalización a -14 LUFS."""
     ffmpeg, _ = require_ffmpeg_tools()
     voiceover = paths.audio_dir / "voiceover_master.mp3"
     if not voiceover.exists() or voiceover.stat().st_size == 0:
@@ -369,13 +443,14 @@ def render_master_video(
                 sfx_files[m.group(1).upper()] = sfx
 
     output_master.parent.mkdir(parents=True, exist_ok=True)
+    raw_master = output_master.with_name(f"{output_master.stem}_raw{output_master.suffix}")
     cmd = build_montage_command(
         ffmpeg_bin=ffmpeg,
         assets=assets,
         durations=durations,
         voiceover_mp3=voiceover,
         subtitles_ass=subtitles_ass,
-        output_master=output_master,
+        output_master=raw_master,
         total_voice_duration=total_voice_dur,
         music_mp3=music_path if music_path.exists() else None,
         sfx_files=sfx_files,
@@ -383,6 +458,10 @@ def render_master_video(
         landscape=landscape,
         music_tracks=act_tracks,
     )
-    subprocess.run(cmd, capture_output=True, check=True)
+    try:
+        subprocess.run(cmd, capture_output=True, check=True)
+        normalize_audio_loudness(ffmpeg, raw_master, output_master)
+    finally:
+        raw_master.unlink(missing_ok=True)
     return output_master
 

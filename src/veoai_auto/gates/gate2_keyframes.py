@@ -54,7 +54,7 @@ class Gate2Keyframes:
                     item_id=f"{scene.scene_id}_start",
                     output_path=start_out,
                     cached=is_cached(start_out, force=force_scene),
-                    estimated_credits=1,
+                    estimated_credits=0,
                     description=f"Keyframe inicial ({ctx.keyframe_aspect_ratio.value})",
                 )
             )
@@ -65,7 +65,7 @@ class Gate2Keyframes:
                         item_id=f"{scene.scene_id}_end",
                         output_path=end_out,
                         cached=is_cached(end_out, force=force_scene),
-                        estimated_credits=1,
+                        estimated_credits=0,
                         description=f"Keyframe final ({ctx.keyframe_aspect_ratio.value})",
                     )
                 )
@@ -131,7 +131,7 @@ class Gate2Keyframes:
                 try:
                     res = ctx.executor.execute(
                         lambda session, _acc, r=req_start: session.generate_image(r),
-                        estimated_credits=1,
+                        estimated_credits=0,
                         operation_name="image",
                         model_name="Nano Banana 2.1",
                         project_name=paths.project_name,
@@ -182,7 +182,7 @@ class Gate2Keyframes:
                     try:
                         res_end = ctx.executor.execute(
                             lambda session, _acc, r=req_end: session.generate_image(r),
-                            estimated_credits=1,
+                            estimated_credits=0,
                             operation_name="image",
                             model_name="Nano Banana 2.1",
                             project_name=paths.project_name,

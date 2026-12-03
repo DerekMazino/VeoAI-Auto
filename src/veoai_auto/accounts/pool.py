@@ -224,6 +224,7 @@ class AccountPoolManager:
         strategy: Optional[SelectionStrategy] = None,
         now: Optional[datetime] = None,
         allow_reserved: bool = False,
+        prefer_reserved: bool = False,
         approval_callback: Optional[Callable[[AccountRecord], bool]] = None,
     ) -> AccountRecord:
         """Selecciona la mejor cuenta disponible respetando reserva de cuenta principal."""
@@ -246,10 +247,15 @@ class AccountPoolManager:
                     "Todas las cuentas requieren reautenticación (NEEDS_AUTH)."
                 )
 
+            eligible_statuses = (
+                (AccountStatus.ACTIVE, AccountStatus.EXHAUSTED)
+                if min_credits == 0
+                else (AccountStatus.ACTIVE,)
+            )
             all_eligible = [
                 a
                 for a in non_disabled
-                if a.status == AccountStatus.ACTIVE and a.credits_remaining >= min_credits
+                if a.status in eligible_statuses and a.credits_remaining >= min_credits
             ]
             if not all_eligible:
                 total = sum(
@@ -262,7 +268,10 @@ class AccountPoolManager:
                     f"(saldo total activo: {total})."
                 )
 
-            if allow_reserved:
+            if prefer_reserved:
+                reserved_eligible = [a for a in all_eligible if a.reserved_for_long_form]
+                eligible = reserved_eligible if reserved_eligible else all_eligible
+            elif allow_reserved:
                 eligible = all_eligible
             else:
                 non_reserved = [a for a in all_eligible if not a.reserved_for_long_form]

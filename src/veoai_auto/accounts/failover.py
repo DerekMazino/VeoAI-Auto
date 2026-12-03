@@ -33,12 +33,14 @@ class FlowFailoverExecutor:
         flow_adapter: FlowAdapter,
         headless: bool = True,
         allow_reserved: bool = False,
+        prefer_reserved: bool = False,
         approval_callback: Optional[Callable[[AccountRecord], bool]] = None,
     ) -> None:
         self.pool = pool_manager
         self.adapter = flow_adapter
         self.headless = headless
         self.allow_reserved = allow_reserved
+        self.prefer_reserved = prefer_reserved
         self.approval_callback = approval_callback
 
     def _approve_and_remember(self, account: AccountRecord) -> bool:
@@ -66,6 +68,7 @@ class FlowFailoverExecutor:
                 account = self.pool.acquire_account(
                     min_credits=estimated_credits,
                     allow_reserved=self.allow_reserved,
+                    prefer_reserved=self.prefer_reserved,
                     approval_callback=self._approve_and_remember if self.approval_callback else None,
                 )
             except AllAccountsExhaustedError:

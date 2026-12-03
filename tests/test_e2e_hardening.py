@@ -44,7 +44,7 @@ def test_cli_exit_codes_0_1_2_3(tmp_path: Path) -> None:
     mgr.add_account("acc1")
     mgr.mark_exhausted("acc1")
     r2 = _run_cli(
-        ["image", "--prompt", "Hola", "--output", str(tmp_path / "x.png")],
+        ["video", "--prompt", "Hola", "--output", str(tmp_path / "x.mp4")],
         veoai_home,
     )
     assert r2.returncode == int(ExitCode.ALL_ACCOUNTS_EXHAUSTED)

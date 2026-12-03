@@ -58,7 +58,7 @@ def _run_image(
         is_regen = req.output_path.exists() and req.output_path.stat().st_size > 0
         result: FlowResult = executor.execute(
             lambda session, _acc: session.generate_image(req),
-            estimated_credits=1,
+            estimated_credits=0,
             operation_name="image",
             project_name=req.output_path.parent.name,
             is_regeneration=is_regen,
