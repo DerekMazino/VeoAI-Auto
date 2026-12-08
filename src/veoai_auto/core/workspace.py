@@ -34,6 +34,20 @@ class WorkspacePaths:
     scenes_temp_dir: Path
     output_dir: Path
     sfx_library_dir: Path
+    referencias_txt: Optional[Path] = None
+    keyframes_txt: Optional[Path] = None
+    animaciones_txt: Optional[Path] = None
+
+    @staticmethod
+    def _find_txt_prompt(prompts_dir: Path, exact_name: str, glob_pattern: str) -> Optional[Path]:
+        exact = prompts_dir / exact_name
+        if exact.exists() and exact.is_file():
+            return exact
+        if prompts_dir.exists():
+            matches = sorted(p for p in prompts_dir.glob(glob_pattern) if p.is_file())
+            if matches:
+                return matches[0]
+        return None
 
     @classmethod
     def resolve(
@@ -118,6 +132,15 @@ class WorkspacePaths:
             scenes_temp_dir=out_root / cfg.scenes_temp_subdir,
             output_dir=out_root / cfg.output_subdir,
             sfx_library_dir=sfx_lib,
+            referencias_txt=cls._find_txt_prompt(
+                prompts_dir, "Referencias.txt", "Referencias*.txt"
+            ),
+            keyframes_txt=cls._find_txt_prompt(
+                prompts_dir, "Lista_Prompts_Keyframes.txt", "Lista_Prompts_Keyframes*.txt"
+            ),
+            animaciones_txt=cls._find_txt_prompt(
+                prompts_dir, "Lista_Prompts_Animaciones.txt", "Lista_Prompts_Animaciones*.txt"
+            ),
         )
 
     @staticmethod
@@ -145,6 +168,22 @@ class WorkspacePaths:
             base_dirs = (self.props_dir, self.input_root / "props")
         for directory in base_dirs:
             candidate = directory / f"{ref_id}.png"
+            if candidate.exists() and candidate.is_file() and candidate.stat().st_size > 0:
+                return candidate.resolve()
+        return None
+
+    def resolve_local_asset(self, asset_name: str) -> Optional[Path]:
+        """Resuelve una referencia o keyframe local (`CHAR_XX`, `PROP_XX`, `LOC_XX`, `S_01_start`)."""
+        upper = asset_name.upper()
+        if upper.startswith(("CHAR_", "PROP_", "OBJ_", "LOC_")):
+            return self.resolve_local_reference(asset_name)
+        for directory in (
+            self.keyframes_dir,
+            self.input_root / "video" / "keyframes",
+            self.video_dir,
+            self.input_root / "video",
+        ):
+            candidate = directory / f"{asset_name}.png"
             if candidate.exists() and candidate.is_file() and candidate.stat().st_size > 0:
                 return candidate.resolve()
         return None
@@ -188,10 +227,22 @@ class WorkspacePaths:
 
         # Compuerta 1 acepta 0..N personajes, objetos y localizaciones (todos opcionales).
 
-        if 2 in gate_set or 3 in gate_set:
-            if not self.scene_keyframes.exists():
+        if 2 in gate_set:
+            has_kf = (self.keyframes_txt is not None and self.keyframes_txt.exists()) or (
+                self.scene_keyframes.exists()
+            )
+            if not has_kf:
                 errors.append(
-                    f"Compuerta 2/3: Falta archivo de escenas '{self.scene_keyframes}'."
+                    f"Compuerta 2: Falta 'Lista_Prompts_Keyframes*.txt' o '{self.scene_keyframes}'."
+                )
+
+        if 3 in gate_set:
+            has_anim = (
+                self.animaciones_txt is not None and self.animaciones_txt.exists()
+            ) or self.scene_keyframes.exists()
+            if not has_anim:
+                errors.append(
+                    f"Compuerta 3: Falta 'Lista_Prompts_Animaciones*.txt' o '{self.scene_keyframes}'."
                 )
 
         if 4 in gate_set:

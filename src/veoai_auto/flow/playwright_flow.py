@@ -13,6 +13,8 @@ from typing import Any, Dict, List, Optional
 from veoai_auto.core.errors import FlowExecutionError
 from veoai_auto.core.models import AccountRecord
 from veoai_auto.flow.adapter import (
+    AgentBatchRequest,
+    AgentBatchResult,
     FlowAuthRequiredError,
     FlowQuotaExhaustedError,
     FlowRateLimitError,
@@ -76,6 +78,7 @@ class PlaywrightFlowSession:
         self._keep_projects = keep_projects
         self._current_project_key: Optional[str] = None
         self._current_project_root_url: Optional[str] = None
+        self._known_project_assets: set[str] = set()
         self._page = browser_ctx.pages[0] if browser_ctx.pages else browser_ctx.new_page()
 
     def _rename_current_project(self, title: str) -> None:
@@ -121,6 +124,52 @@ class PlaywrightFlowSession:
         except Exception:
             self._dismiss_overlays()
 
+    def _open_existing_project_by_name(self, project_name: str) -> bool:
+        """Busca en la portada de Flow un proyecto existente con nombre `project_name` y lo abre."""
+        if not project_name:
+            return False
+        try:
+            self._dismiss_overlays()
+            # Esperar brevemente a que cargue la grilla/lista de proyectos
+            try:
+                self._page.locator("a[href*='/project/']").first.wait_for(
+                    state="visible", timeout=4_000
+                )
+            except Exception:
+                self._page.wait_for_timeout(1_500)
+
+            clicked = self._page.evaluate(
+                """(targetName) => {
+                    const target = targetName.trim().toLowerCase();
+                    const candidates = Array.from(
+                        document.querySelectorAll("a[href*='/project/'], [role='link'], [role='listitem'], div, li, article")
+                    );
+                    for (const el of candidates) {
+                        if (el.closest('.cdk-overlay-container')) continue;
+                        const text = (el.innerText || '').trim();
+                        if (!text || text.length > 250) continue;
+                        const lines = text.split(/\\r?\\n/).map(l => l.trim().toLowerCase()).filter(Boolean);
+                        if (lines.includes(target)) {
+                            const link = el.matches("a[href*='/project/']")
+                                ? el
+                                : (el.querySelector("a[href*='/project/']") || el);
+                            link.scrollIntoView({ block: 'center' });
+                            link.click();
+                            return true;
+                        }
+                    }
+                    return false;
+                }""",
+                project_name,
+            )
+            if not clicked:
+                return False
+            self._page.wait_for_url("**/project/**", timeout=20_000)
+            self._page.wait_for_timeout(2_500)
+            return "/project/" in self._page.url
+        except Exception:
+            return False
+
     def _ensure_flow_ready(
         self, force_new: bool = False, project_name: Optional[str] = None
     ) -> Optional[str]:
@@ -150,12 +199,19 @@ class PlaywrightFlowSession:
         if should_create and "/project/" in self._page.url:
             self._page.goto(FLOW_HOME_URL, wait_until="domcontentloaded", timeout=45_000)
             self._page.wait_for_timeout(2_500)
-        elif "flow.google.com" not in self._page.url:
+        elif "flow.google.com" not in self._page.url and "labs.google" not in self._page.url:
             self._page.goto(FLOW_HOME_URL, wait_until="domcontentloaded", timeout=45_000)
             self._page.wait_for_timeout(3_000)
         self._check_page_errors()
 
         if should_create or "/project/" not in self._page.url:
+            if not force_new and project_name and self._open_existing_project_by_name(project_name):
+                self._check_page_errors()
+                self._current_project_key = project_name
+                self._current_project_root_url = self._page.url.split("/collection/")[0]
+                self._known_project_assets.clear()
+                return self._page.url
+
             self._dismiss_overlays()
             new_btn = self._find_first_locator(NEW_PROJECT_BUTTON_SELECTORS, timeout_ms=5_000)
             if new_btn is not None:
@@ -167,6 +223,7 @@ class PlaywrightFlowSession:
                 self._rename_current_project(project_name)
                 self._current_project_key = project_name
             self._current_project_root_url = self._page.url.split("/collection/")[0]
+            self._known_project_assets.clear()
         elif project_name and self._current_project_key is None:
             self._rename_current_project(project_name)
             self._current_project_key = project_name
@@ -362,6 +419,19 @@ class PlaywrightFlowSession:
         if btn is not None:
             btn.click()
             self._page.wait_for_timeout(500)
+
+    def _ensure_flow_agent_on(self) -> None:
+        """Activa el interruptor 'Agente de Flow' / 'Flow Agent' si está desactivado."""
+        agent_off_selectors = (
+            "button[aria-label*='Agente de Flow' i][aria-pressed='false']",
+            "button[aria-label*='Flow Agent' i][aria-pressed='false']",
+            "button:has-text('Agente de Flow')[aria-pressed='false']",
+            "button:has-text('Flow Agent')[aria-pressed='false']",
+        )
+        btn = self._find_first_locator(agent_off_selectors, timeout_ms=2_000)
+        if btn is not None:
+            btn.click()
+            self._page.wait_for_timeout(800)
 
     def _dismiss_overlays(self) -> None:
         """Cierra cualquier modal, menú o backdrop Angular CDK que bloquee el compositor."""
@@ -791,6 +861,8 @@ class PlaywrightFlowSession:
                 f"video[src='{video_url}'], video:has(source[src='{video_url}'])"
             ).first
             if vid_loc.count() == 0:
+                vid_loc = self._page.locator(f"img[src='{video_url}']").first
+            if vid_loc.count() == 0:
                 return False
             vid_loc.scroll_into_view_if_needed()
             self._page.wait_for_timeout(300)
@@ -1086,6 +1158,346 @@ class PlaywrightFlowSession:
             timeout_seconds=self._video_timeout,
             media_kind="video",
             video_resolution=request.resolution.value,
+        )
+
+    def _ensure_asset_in_project(self, file_path: Path) -> None:
+        """Garantiza que `file_path` exista en la biblioteca del proyecto actual de Flow."""
+        asset_stem = file_path.stem
+        if asset_stem in self._known_project_assets:
+            return
+        self._dismiss_overlays()
+        add_btn = self._find_first_locator(
+            (
+                "button.add-menu-trigger",
+                "button[aria-label*='ingredientes' i]",
+                "button[aria-label*='ingredients' i]",
+            ),
+            timeout_ms=3_000,
+        )
+        if add_btn is None:
+            add_btns = [
+                b for b in self._page.locator("button:has-text('add')").all() if b.is_visible()
+            ]
+            if add_btns:
+                add_btn = add_btns[-1]
+        if add_btn is None:
+            return
+        add_btn.click(timeout=3_000)
+        self._page.wait_for_timeout(600)
+
+        search_selectors = (
+            ".cdk-overlay-container input[aria-label*='Buscar' i]",
+            ".cdk-overlay-container input[placeholder*='Buscar' i]",
+            ".cdk-overlay-container input[aria-label*='Search' i]",
+            ".cdk-overlay-container input[placeholder*='Search' i]",
+        )
+        found_existing = False
+        sbox = self._find_first_locator(search_selectors, timeout_ms=2_000)
+        if sbox is not None:
+            sbox.fill(asset_stem)
+            self._page.wait_for_timeout(600)
+            cand = self._page.locator(
+                f".cdk-overlay-container button:has-text('{asset_stem}')"
+            ).first
+            try:
+                if cand.is_visible(timeout=1_200):
+                    found_existing = True
+            except Exception:
+                pass
+
+        if not found_existing:
+            modal_upload_selectors = (
+                ".cdk-overlay-container button:has-text('Subir archivo multimedia')",
+                ".cdk-overlay-container button:has-text('Upload media')",
+                ".cdk-overlay-container button:has-text('upload')",
+            ) + UPLOAD_MEDIA_SELECTORS
+            upload_btn = self._find_first_locator(modal_upload_selectors, timeout_ms=4_000)
+            if upload_btn is not None:
+                with self._page.expect_file_chooser(timeout=15_000) as fc_info:
+                    upload_btn.click(timeout=5_000)
+                fc_info.value.set_files([str(file_path.expanduser().resolve())])
+                self._page.wait_for_timeout(800)
+                self._accept_upload_rights_modal()
+                for _ in range(40):
+                    overlay_text = (
+                        self._page.locator(".cdk-overlay-container").inner_text() or ""
+                    ).lower()
+                    if "subiendo" not in overlay_text and "uploading" not in overlay_text:
+                        break
+                    self._page.wait_for_timeout(500)
+
+        self._known_project_assets.add(asset_stem)
+        self._dismiss_overlays()
+
+    def _click_agent_confirm_button(self, timeout_seconds: float = 45.0) -> bool:
+        """Espera el plan del Agente de Flow y pulsa el botón de confirmación/inicio."""
+        confirm_selectors = (
+            "button:has-text('Iniciar')",
+            "button:has-text('Ejecutar')",
+            "button:has-text('Aprobar')",
+            "button:has-text('Comenzar')",
+            "button:has-text('Continuar')",
+            "button:has-text('Generar')",
+            "button:has-text('Start')",
+            "button:has-text('Run')",
+            "button:has-text('Approve')",
+            "button:has-text('Proceed')",
+            "button:has-text('Continue')",
+            "button:has-text('Confirm')",
+        )
+        deadline = time.monotonic() + timeout_seconds
+        while time.monotonic() < deadline:
+            self._check_page_errors()
+            for sel in confirm_selectors:
+                loc = self._page.locator(sel).last
+                try:
+                    if loc.is_visible(timeout=400) and loc.is_enabled():
+                        loc.click(timeout=3_000)
+                        self._page.wait_for_timeout(1_200)
+                        return True
+                except Exception:
+                    continue
+            self._page.wait_for_timeout(1_500)
+        return False
+
+    def _find_media_url_by_asset_name(
+        self, asset_name: str, media_kind: str, already_seen: set[str]
+    ) -> Optional[str]:
+        """Busca en la galería la tarjeta cuyo nombre visible coincide con `asset_name`."""
+        try:
+            url = self._page.evaluate(
+                """({name, kind, seen}) => {
+                    const target = name.trim().toLowerCase();
+                    const seenSet = new Set(seen || []);
+                    const cards = Array.from(document.querySelectorAll('div, li, article'));
+                    for (const el of cards) {
+                        if (el.closest('.cdk-overlay-container')) continue;
+                        const text = (el.innerText || '').toLowerCase();
+                        if (!text.includes(target)) continue;
+                        if (text.length > 400) continue;
+                        if (kind === 'video') {
+                            const vid = el.querySelector('video[src], video source[src]');
+                            if (vid && vid.getAttribute('src') && !seenSet.has(vid.getAttribute('src'))) {
+                                return vid.getAttribute('src');
+                            }
+                            if (text.includes('play_circle')) {
+                                const img = el.querySelector('img[src]');
+                                if (img && img.getAttribute('src') && !seenSet.has(img.getAttribute('src'))) {
+                                    return img.getAttribute('src');
+                                }
+                            }
+                        } else {
+                            const img = el.querySelector('img[src]');
+                            if (
+                                img &&
+                                img.getAttribute('src') &&
+                                img.complete &&
+                                img.naturalWidth >= 256 &&
+                                !img.closest('button') &&
+                                !seenSet.has(img.getAttribute('src'))
+                            ) {
+                                return img.getAttribute('src');
+                            }
+                        }
+                    }
+                    return null;
+                }""",
+                {"name": asset_name, "kind": media_kind, "seen": list(already_seen)},
+            )
+            return str(url) if url else None
+        except Exception:
+            return None
+
+    def _collect_agent_gallery_srcs(self, media_kind: str) -> List[str]:
+        """Retorna todas las URLs visibles de imágenes o videos en la galería actual."""
+        if media_kind == "video":
+            vid_srcs = (
+                self._page.eval_on_selector_all(
+                    "video[src], video source[src]",
+                    """els => els
+                        .filter(e => !e.closest('.cdk-overlay-container'))
+                        .map(e => e.getAttribute('src'))
+                        .filter(Boolean)""",
+                )
+                or []
+            )
+            play_srcs = (
+                self._page.eval_on_selector_all(
+                    "img[src]",
+                    """els => els
+                        .filter(e => {
+                            if (e.closest('.cdk-overlay-container')) return false;
+                            const card = e.closest('div, li, article');
+                            return card && card.innerText && card.innerText.includes('play_circle');
+                        })
+                        .map(e => e.getAttribute('src'))
+                        .filter(Boolean)""",
+                )
+                or []
+            )
+            return list(dict.fromkeys(vid_srcs + play_srcs))
+        return (
+            self._page.eval_on_selector_all(
+                "img[src]",
+                """els => els
+                    .filter(e =>
+                        !e.closest('.cdk-overlay-container') &&
+                        !e.closest('button') &&
+                        !e.closest('[contenteditable]') &&
+                        e.complete &&
+                        e.naturalWidth >= 256
+                    )
+                    .map(e => e.getAttribute('src'))
+                    .filter(Boolean)""",
+            )
+            or []
+        )
+
+    def _download_agent_media(
+        self,
+        media_url: str,
+        output_path: Path,
+        media_kind: str,
+        video_resolution: str,
+    ) -> bool:
+        """Descarga un asset individual generado por el Agente a `output_path`."""
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        if media_kind == "image" and self._try_download_image_card(media_url, output_path):
+            return True
+        if media_kind == "video" and self._try_download_video_card(
+            media_url, output_path, video_resolution
+        ):
+            return True
+        try:
+            resp = self._context.request.get(media_url, timeout=60_000)
+            ctype = (resp.headers.get("content-type") or "").lower()
+            if media_kind == "video" and ctype and "video" not in ctype:
+                return False
+            if resp.ok and resp.body():
+                output_path.write_bytes(resp.body())
+                return output_path.exists() and output_path.stat().st_size > 0
+        except Exception:
+            pass
+        return False
+
+    def run_agent_batch(self, request: AgentBatchRequest) -> AgentBatchResult:
+        """Ejecuta un lote de generación (hasta 24 prompts) usando el Agente de Flow."""
+        self._ensure_flow_ready(project_name=request.flow_project_name)
+        for asset_path in request.upload_assets:
+            if asset_path.exists() and asset_path.stat().st_size > 0:
+                self._ensure_asset_in_project(asset_path)
+
+        self._dismiss_overlays()
+        # Fijar variaciones en x1 en la configuración de Flow (por defecto Flow usa x2)
+        self._configure_settings(
+            media_kind=request.media_kind,
+            ratio_value=request.aspect_ratio.value,
+            variations=1,
+            model_name=request.model_name,
+        )
+        self._dismiss_overlays()
+        self._ensure_flow_agent_on()
+
+        baseline_srcs = set(self._collect_agent_gallery_srcs(request.media_kind))
+        credits_before = self.sync_credits()
+
+        prompt_box = self._find_first_locator(PROMPT_INPUT_SELECTORS)
+        if prompt_box is None:
+            raise FlowExecutionError(
+                "No se encontró el campo de prompt del Agente en Google Flow."
+            )
+        self._dismiss_overlays()
+        prompt_box.click()
+        prompt_box.fill(request.prompt)
+        self._page.wait_for_timeout(400)
+
+        gen_btn = self._find_first_locator(GENERATE_BUTTON_SELECTORS)
+        if gen_btn is None:
+            raise FlowExecutionError(
+                "No se encontró el botón de enviar al Agente en Google Flow."
+            )
+        gen_btn.click()
+        self._page.wait_for_timeout(2_500)
+
+        # Esperar el plan del Agente y pulsar el botón de confirmación/inicio
+        self._click_agent_confirm_button(timeout_seconds=45.0)
+
+        pending: Dict[str, Path] = dict(request.expected_outputs)
+        saved: Dict[str, Path] = {}
+        failed: Dict[str, str] = {}
+        claimed_urls: set[str] = set(baseline_srcs)
+
+        per_item_timeout = 95.0 if request.media_kind == "video" else 45.0
+        total_timeout = max(180.0, len(pending) * per_item_timeout)
+        deadline = time.monotonic() + total_timeout
+
+        def _harvest_ready() -> None:
+            for asset_name in list(pending.keys()):
+                out_path = pending[asset_name]
+                media_url = self._find_media_url_by_asset_name(
+                    asset_name, request.media_kind, claimed_urls
+                )
+                if media_url is None:
+                    continue
+                if self._download_agent_media(
+                    media_url,
+                    out_path,
+                    request.media_kind,
+                    request.video_resolution.value,
+                ):
+                    claimed_urls.add(media_url)
+                    saved[asset_name] = out_path
+                    self._known_project_assets.add(asset_name)
+                    del pending[asset_name]
+
+        while pending and time.monotonic() < deadline:
+            try:
+                self._check_page_errors()
+            except (FlowQuotaExhaustedError, FlowRateLimitError):
+                # Guardar cualquier asset ya completado antes de rotar de cuenta
+                _harvest_ready()
+                raise
+
+            _harvest_ready()
+            if not pending:
+                break
+            self._page.wait_for_timeout(int(self._poll_interval * 1_000))
+
+        # Respaldo final: si quedaron URLs nuevas sin etiqueta legible, emparejarlas en orden
+        if pending:
+            unclaimed = [
+                u for u in self._collect_agent_gallery_srcs(request.media_kind) if u not in claimed_urls
+            ]
+            for asset_name, media_url in zip(list(pending.keys()), unclaimed):
+                out_path = pending[asset_name]
+                if self._download_agent_media(
+                    media_url,
+                    out_path,
+                    request.media_kind,
+                    request.video_resolution.value,
+                ):
+                    claimed_urls.add(media_url)
+                    saved[asset_name] = out_path
+                    self._known_project_assets.add(asset_name)
+                    del pending[asset_name]
+
+        for asset_name in pending:
+            failed[asset_name] = (
+                f"No se encontró o no pudo descargarse '{asset_name}' tras {int(total_timeout)}s."
+            )
+
+        credits_after = self.sync_credits()
+        credits_spent: Optional[int] = None
+        if credits_before is not None and credits_after is not None and credits_after <= credits_before:
+            credits_spent = credits_before - credits_after
+
+        return AgentBatchResult(
+            saved=saved,
+            failed=failed,
+            account_id=self.account.account_id,
+            credits_before=credits_before,
+            credits_after=credits_after,
+            credits_spent=credits_spent,
         )
 
     def generate_music(self, request: MusicRequest) -> FlowResult:

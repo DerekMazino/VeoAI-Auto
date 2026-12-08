@@ -69,7 +69,7 @@ def test_validate_gate_inputs_detects_missing(tmp_path: Path) -> None:
     paths = WorkspacePaths.resolve(work_dir=proj)
 
     errors = paths.validate_gate_inputs([1, 2, 3, 4, 5])
-    assert len(errors) == 2  # Gate 1 es opcional (0..N); faltan Gate 2/3 y Gate 4
+    assert len(errors) == 3  # Gate 1 es opcional (0..N); faltan Gate 2, Gate 3 y Gate 4
 
     errors_gate5_only = paths.validate_gate_inputs([5])
     assert len(errors_gate5_only) == 1

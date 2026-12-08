@@ -28,7 +28,8 @@ playwright install chromium
 Las cuentas y perfiles persistentes se almacenan fuera de tus proyectos multimedia (por defecto en `~/.veoai/`, configurable con `VEOAI_HOME`).
 - **Créditos diarios gratis (50/día):** se recargan **24 horas después de la primera generación del ciclo** en cualquier tipo de cuenta.
 - **Planes de pago (`plus`, `pro`, `ultra`):** recargan su cuota mensual (`--monthly-allowance`) el día configurado (`--monthly-reset-day`).
-- **Cuenta principal reservada (`--reserved`):** reservada para videos largos (`--project-type long` o `format: long_form`). En Shorts solo se usa si las cuentas alternativas se agotan y el usuario lo aprueba (`--allow-primary` o confirmación interactiva).
+- **Cuenta principal reservada (`--reserved`):** reservada y **priorizada primero** para videos largos (`--project-type long` o `format: long_form`). En Shorts solo se usa si las cuentas alternativas se agotan y el usuario lo aprueba (`--allow-primary` o confirmación interactiva).
+- **Generación de imágenes (`0` créditos):** Compuertas 1 y 2 usan una sola cuenta y no rotan por saldo.
 
 ```bash
 # Registrar cuenta principal Pro reservada para videos largos (1000 créditos el día 27)
@@ -61,17 +62,24 @@ El CLI no asume rutas fijas: puedes apuntar a cualquier proyecto con `--work-dir
 
 | Compuerta | Etapa | Motor |
 | :---: | :--- | :--- |
-| **1** | Hojas de Referencia opcionales (`character_sheets.md`, `object_sheets.md`, `location_sheets.md`; 0 a *n*) | Google Flow (Imagen 2K/1K) |
-| **2** | Keyframes de Escena (`_start.png` / `_end.png`) usando las referencias locales | Google Flow (Imagen 2K/1K + Referencias) |
-| **3** | Animación de Video (`.mp4`, `Start-Only` / `Start-to-End`, descarga `1080p` mejorada por defecto) | Google Flow (`Veo 3.1 - Lite` / `Omni 1.2 Flash`) |
+| **1** | Hojas de Referencia (`Referencias*.txt` o `.md`: personajes → objetos → localizaciones) | Google Flow (**Agente de Flow** — Imagen 2K/1K) |
+| **2** | Keyframes de Escena (`Lista_Prompts_Keyframes*.txt` o `.md`, lotes ≤ 24 con `@referencias`) | Google Flow (**Agente de Flow** — Imagen 2K/1K) |
+| **3** | Animación de Video (`Lista_Prompts_Animaciones*.txt` o `.md`, failover parcial en cuentas alternas) | Google Flow (**Agente de Flow** — `Veo 3.1 - Lite`) |
 | **4** | Audio (Música Google Flow Music, SFX, Locución ElevenLabs / `edge-tts`) | Google Flow Music / ElevenLabs / `edge-tts` |
-| **5** | Subtítulos `.ass` y Montaje Final (`_Master.mp4`) | `faster-whisper` + `ffmpeg` |
+| **5** | Subtítulos `.ass`, Montaje Final (`_Master.mp4`) y normalización EBU R128 (`-14 LUFS / -1.5 dBTP`) | `faster-whisper` + `ffmpeg` |
+
+### Modo Agente de Flow y Archivos de Entrada (`prompts/`)
+- **Un solo proyecto unificado por episodio (con reutilización):** antes de crear un proyecto nuevo en Google Flow, verifica si ya existe uno con el nombre del episodio y trabaja sobre él; Compuertas 1, 2 y 3 comparten el mismo proyecto para mantener disponibles todas las referencias `@CHAR_XX`, `@PROP_XX`, `@LOC_XX` y `@S_XX_start`/`@S_XX_end`.
+- **Entradas `.txt` (prioritarias):** `prompts/Referencias*.txt`, `prompts/Lista_Prompts_Keyframes*.txt` y `prompts/Lista_Prompts_Animaciones*.txt` (ej. `Referencias_SH-080.txt`).
+- **Retrocompatibilidad `.md`:** si no existen los `.txt`, `VeoAI_Auto` lee `character_sheets.md`, `object_sheets.md`, `location_sheets.md` y `scene_keyframes_*.md` y los traduce automáticamente al formato del Agente de Flow.
+- **Lotes de hasta 24 prompts:** para videos largos con más de 24 prompts, el envío se divide automáticamente en bloques de máximo 24 elementos.
+- **Failover parcial en Compuerta 3:** si una cuenta agota sus créditos durante la animación con `Veo 3.1 - Lite`, la cuenta alterna sube únicamente los keyframes de las escenas faltantes y anima solo el subconjunto pendiente.
 
 ```bash
 # Simular ejecución y estimar créditos antes de gastar saldo
 veoai run --work-dir /ruta/a/mi_proyecto --gate all --dry-run
 
-# Ejecutar Compuertas 1 a 3 en un Short (protege cuenta principal reservada; crea 1 proyecto nombrado por compuerta)
+# Ejecutar Compuertas 1 a 3 vía Agente de Flow en un solo proyecto unificado
 veoai run --work-dir /ruta/a/mi_proyecto --from-gate 1 --to-gate 3 --resolution 1080p
 
 # Regenerar selectivamente solo escenas puntuales en Compuerta 2 o 3

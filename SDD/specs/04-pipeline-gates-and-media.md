@@ -18,9 +18,9 @@ Consolidación aprobada del flujo completo:
 
 | Compuerta | Nombre | Descripción | Motor / Herramienta |
 | :--- | :--- | :--- | :--- |
-| **Compuerta 1** | Hojas de Referencia | Generación opcional (0 a N) de hojas de personajes, objetos y localizaciones (`16:9`) desde `character_sheets.md`, `object_sheets.md` y `location_sheets.md` | Google Flow (Imagen) |
-| **Compuerta 2** | Keyframes de Escena | Generación de keyframes iniciales (`_start.png`) y finales (`_end.png`) en `9:16` (o aspecto configurado) con referencias (0 a N) de Compuerta 1 (`CHAR_XX`, `PROP_XX`, `LOC_XX`) | Google Flow (Imagen + Referencias) |
-| **Compuerta 3** | Animación de Video | Generación de clips `.mp4` por escena (`Start-Only` o `Start-to-End`) usando los keyframes de Compuerta 2 | Google Flow (Video / Veo) |
+| **Compuerta 1** | Hojas de Referencia | Generación opcional (0 a N) de hojas de personajes, objetos y localizaciones (`16:9`) vía Agente de Flow desde `Referencias*.txt` (o `.md` traducidos automáticamente) | Google Flow (Agente — Imagen) |
+| **Compuerta 2** | Keyframes de Escena | Generación por lotes (máx. 24/mensaje) de keyframes (`_start.png` / `_end.png`) vía Agente de Flow con menciones `@` desde `Lista_Prompts_Keyframes*.txt` (o `.md`) | Google Flow (Agente — Imagen) |
+| **Compuerta 3** | Animación de Video | Generación por lotes de clips `.mp4` exclusivamente con **Veo 3.1 - Lite** vía Agente de Flow (`@S_XX_start` / `@S_XX_end`) desde `Lista_Prompts_Animaciones*.txt` (o `.md`), con failover parcial en cuentas alternas | Google Flow (Agente — Veo 3.1 Lite) |
 | **Compuerta 4** | Pipeline Sonoro | Música instrumental (Google Flow Music), SFX (con librería reutilizable) y locuciones por escena + medición de duraciones (`scene_durations.json`) | Flow Music / ElevenLabs / edge-tts |
 | **Compuerta 5** | Subtítulos y Montaje | Transcripción palabra por palabra (`faster-whisper` -> `.ass`), sincronización de clips/Ken Burns, ducking de audio y render final `_Master.mp4` | `faster-whisper` + `ffmpeg` |
 
@@ -29,31 +29,29 @@ Consolidación aprobada del flujo completo:
 ## 3. Especificación Detallada por Compuerta
 
 ### Compuerta 1 — Hojas de Referencia (`characters`, `props` y `locations`, 0 a N)
-- **Entradas:** Archivos opcionales en el directorio de entrada: `character_sheets.md`, `object_sheets.md` y `location_sheets.md` (cualquiera puede tener de 0 a N elementos o no existir).
+- **Entradas:** `prompts/Referencias*.txt` (ej. `Referencias.txt` o `Referencias_SH-080.txt`), o en su defecto los archivos Markdown opcionales `character_sheets.md`, `object_sheets.md` y `location_sheets.md` traducidos al formato del Agente de Flow.
 - **Proceso:**
-  - Parsear IDs (`CHAR_XX`, `PROP_XX`, `LOC_XX`) y prompts de generación (limpiando flags `--ar`).
-  - Generar imagen en Google Flow (por defecto `16:9`, configurable). Si no hay hojas (0 elementos), la compuerta finaliza sin error.
-  - Omitir si el archivo destino ya existe y pesa `> 0` bytes.
-- **Salidas:** `<output-dir>/characters/<CHAR_ID>.png`, `<output-dir>/props/<PROP_ID>.png` y `<output-dir>/locations/<LOC_ID>.png`, más índice de rutas para Compuerta 2.
+  - Parsear IDs (`CHAR_XX`, `PROP_XX`, `LOC_XX`) y prompts, agrupándolos estrictamente en orden: **1) Personajes (`CHAR_*`) → 2) Objetos (`PROP_*`) → 3) Localizaciones (`LOC_*`)**.
+  - Omitir los ítems cuyo archivo destino ya existe (`> 0` bytes) salvo `--force`.
+  - Enviar cada grupo pendiente al **Agente de Flow** dentro del proyecto unificado del episodio (costo `0` créditos, una sola cuenta), indicando el nombre exacto de cada asset y confirmando el botón de inicio del Agente.
+  - Descargar cada imagen generada localizándola por su nombre en la galería de Flow.
+- **Salidas:** `<output-dir>/characters/<CHAR_ID>.png`, `<output-dir>/props/<PROP_ID>.png` y `<output-dir>/locations/<LOC_ID>.png`.
 
 ### Compuerta 2 — Keyframes de Escena (`start` y `end`)
-- **Entradas:** Definición de escenas (`scene_keyframes_9x16.md` para Shorts o `scene_keyframes_16x9.md` para Long-Form) + imágenes de referencia de Compuerta 1 (0 a N).
+- **Entradas:** `prompts/Lista_Prompts_Keyframes*.txt` (o `scene_keyframes_9x16.md` / `scene_keyframes_16x9.md` traducidos al formato del Agente con menciones `@CHAR_XX`, `@PROP_XX`, `@LOC_XX`).
 - **Proceso:**
-  - Por cada escena (`S_XX` o `L_XX`), extraer modo (`1 Keyframe` o `2 Keyframes / Start-to-End`), tier visual (`HERO_VEO` vs `STATIC_25D`), referencias vinculadas (`CHAR_XX`, `PROP_XX`, `LOC_XX`), prompt inicial y prompt final (si aplica).
-  - En proyectos Long-Form (`--project-type long` o detección automática), usar `16:9` (`AspectRatio.LANDSCAPE`) automáticamente.
-  - Subir/adjuntar referencias existentes en disco a Google Flow y generar `<ID>_start.png`.
-  - Crear copia de compatibilidad `<ID>.png` si se requiere fallback Ken Burns 2.5D.
-  - Si es `Start-to-End` con `end_prompt`, generar `<ID>_end.png` adjuntando `<ID>_start.png` y las referencias para preservar continuidad visual anti-morphing.
+  - Filtrar ítems ya cacheados (salvo `--force` o `--scene`). Si se ejecuta en una cuenta/proyecto donde faltan referencias en Flow, subir primero solo las referencias locales requeridas.
+  - Partir automáticamente en bloques de hasta **24 prompts por mensaje** (para videos largos) y enviarlos al **Agente de Flow** dentro del mismo proyecto unificado del episodio, indicando el nombre exacto (`S_01_start`, `S_04_end`, etc.) y las menciones `@` de cada escena.
+  - Descargar cada keyframe por su nombre en Flow a `<output-dir>/video/keyframes/<NAME>.png` y crear la copia de compatibilidad `<output-dir>/video/<SCENE_ID>.png` para los `_start.png`.
 - **Salidas:** `<output-dir>/video/keyframes/<ID>_start.png`, `<ID>_end.png` (cuando aplique) y `<output-dir>/video/<ID>.png`.
 
-### Compuerta 3 — Animación de Escenas (Video)
-- **Entradas:** Keyframes de Compuerta 2 + `motion_prompt` por escena.
+### Compuerta 3 — Animación de Escenas (Video — Veo 3.1 Lite)
+- **Entradas:** `prompts/Lista_Prompts_Animaciones*.txt` (o `scene_keyframes_*.md` traducidos al formato del Agente) + keyframes de Compuerta 2.
 - **Proceso:**
-  - Procesar solo escenas `HERO_VEO` con `motion_prompt` (omitiendo escenas `STATIC_25D` para que Compuerta 5 las anime con Ken Burns 2.5D) y omitir si `<ID>.mp4` ya existe (`> 0` bytes).
-  - Localizar `<ID>_start.png` (o fallback `<ID>.png`).
-  - Seleccionar modo en Google Flow según `--video-mode` (`fast`, `standard`, `mixed`) y relación `9:16` (Shorts) o `16:9` (Long-Form).
-  - Enviar start frame (y end frame si es `Start-to-End`) + `motion_prompt` a Google Flow.
-  - Hacer polling hasta completar y descargar `<ID>.mp4`. Si falla, registrar advertencia para que el montaje use Ken Burns 2.5D.
+  - Procesar únicamente escenas pendientes (`HERO_VEO`, omitiendo `STATIC_25D` y clips `.mp4` ya cacheados).
+  - Enviar al **Agente de Flow** (en bloques de hasta 24 prompts) el listado de animaciones con referencias `@S_XX_start` / `@S_XX_end`, especificando **exclusivamente el modelo `Veo 3.1 - Lite`** y el nombre exacto de cada video (`S_01_start_video`, `S_04_end_video`, etc.).
+  - Descargar cada clip por su nombre y guardarlo como `<output-dir>/video/<SCENE_ID>.mp4`.
+  - **Failover parcial por falta de créditos:** Si la cuenta actual agota sus créditos antes de completar todas las escenas, rotar a la siguiente cuenta disponible, crear el proyecto en esa cuenta, subir **únicamente** los keyframes locales de las escenas aún pendientes y enviar al Agente solo el subconjunto de prompts faltantes.
 - **Salidas:** `<output-dir>/video/<ID>.mp4`.
 
 ### Compuerta 4 — Audio
@@ -72,7 +70,7 @@ Consolidación aprobada del flujo completo:
   - Generar subtítulos dinámicos `.ass` palabra por palabra con `faster-whisper` (estilo configurable).
   - Sincronizar duración de cada escena (`setpts` para `.mp4`, Ken Burns `zoompan` para `.png` fallback).
   - Mezclar voz + música (con sidechain ducking) + SFX con `adelay`.
-  - Renderizar `<ID>_Master.mp4` (`libx264` + `aac`).
+  - Renderizar `<ID>_Master.mp4` (`libx264` + `aac`) y aplicar normalización de sonoridad EBU R128 en 2 pasadas (`-c:v copy`, `-14.00 LUFS / -1.50 dBTP`).
 - **Salidas:** `<output-dir>/output/<PROYECTO>_Master.mp4` y `subtitles.ass`.
 
 ---

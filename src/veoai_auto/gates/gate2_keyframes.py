@@ -1,14 +1,15 @@
-"""Compuerta 2 — Generación de keyframes iniciales y finales con consistencia visual."""
+"""Compuerta 2 — Generación de keyframes iniciales y finales vía Agente de Flow."""
 
 from __future__ import annotations
 
 import shutil
+import sys
 from pathlib import Path
-from typing import List
+from typing import Dict, List, Tuple
 
 from veoai_auto.core.errors import FlowExecutionError
 from veoai_auto.core.workspace import WorkspacePaths
-from veoai_auto.flow.adapter import ImageRequest
+from veoai_auto.flow.adapter import AgentBatchRequest, AgentBatchResult, ImageRequest
 from veoai_auto.gates.base import (
     ExecutionContext,
     GateItemResult,
@@ -17,82 +18,112 @@ from veoai_auto.gates.base import (
     PlannedItem,
     is_cached,
 )
-from veoai_auto.parsers.keyframes import SceneKeyframeSpec, parse_scene_keyframes
+from veoai_auto.parsers.flow_agent import (
+    AgentPromptItem,
+    build_agent_batch_prompt,
+    chunk_agent_items,
+    keyframes_to_agent_items,
+    parse_agent_prompt_file,
+)
+from veoai_auto.parsers.keyframes import parse_scene_keyframes
 
 
 class Gate2Keyframes:
     gate_number = 2
     name = "Keyframes de Escena"
 
-    def _resolve_refs(
-        self, paths: WorkspacePaths, scene: SceneKeyframeSpec
-    ) -> tuple[List[Path], List[str]]:
-        found: List[Path] = []
+    def _collect_items(self, paths: WorkspacePaths) -> List[AgentPromptItem]:
+        if paths.keyframes_txt is not None and paths.keyframes_txt.exists():
+            _, items = parse_agent_prompt_file(
+                paths.keyframes_txt, default_kind="keyframe"
+            )
+            return items
+        scenes = parse_scene_keyframes(paths.scene_keyframes)
+        return keyframes_to_agent_items(scenes)
+
+    def _resolve_item_refs(
+        self, paths: WorkspacePaths, item: AgentPromptItem
+    ) -> Tuple[List[Path], List[str]]:
+        resolved: List[Path] = []
         missing: List[str] = []
-        for ref_id in scene.refs:
-            resolved = paths.resolve_local_reference(ref_id)
-            if resolved is not None:
-                found.append(resolved)
+        for mention in item.mentions:
+            # Referencias de hojas (CHAR_*, PROP_*, OBJ_*, LOC_*) deben existir en disco
+            if mention.upper().startswith(("CHAR_", "PROP_", "OBJ_", "LOC_")):
+                found = paths.resolve_local_reference(mention)
+                if found is not None:
+                    resolved.append(found)
+                else:
+                    missing.append(mention)
             else:
-                missing.append(ref_id)
-        return found, missing
+                found = paths.resolve_local_asset(mention)
+                if found is not None:
+                    resolved.append(found)
+        return resolved, missing
 
     def validate_inputs(self, paths: WorkspacePaths) -> List[str]:
         return paths.validate_gate_inputs([2])
 
     def plan(self, paths: WorkspacePaths, ctx: ExecutionContext) -> GatePlan:
-        scenes = parse_scene_keyframes(paths.scene_keyframes)
         planned: List[PlannedItem] = []
-
-        for scene in scenes:
-            if not ctx.should_run_scene(scene.scene_id):
+        for item in self._collect_items(paths):
+            scene_id = item.scene_id or item.name
+            if not ctx.should_run_scene(scene_id):
                 continue
-            force_scene = ctx.effective_force_for_scene(scene.scene_id)
-            start_out = paths.keyframes_dir / f"{scene.scene_id}_start.png"
+            force_scene = ctx.effective_force_for_scene(scene_id)
+            out_path = paths.keyframes_dir / f"{item.name}.png"
+            kind_label = "final" if item.name.endswith("_end") else "inicial"
             planned.append(
                 PlannedItem(
-                    item_id=f"{scene.scene_id}_start",
-                    output_path=start_out,
-                    cached=is_cached(start_out, force=force_scene),
+                    item_id=item.name,
+                    output_path=out_path,
+                    cached=is_cached(out_path, force=force_scene),
                     estimated_credits=0,
-                    description=f"Keyframe inicial ({ctx.keyframe_aspect_ratio.value})",
+                    description=f"Keyframe {kind_label} ({ctx.keyframe_aspect_ratio.value})",
                 )
             )
-            if scene.flow_mode == "Start-to-End" and scene.end_prompt:
-                end_out = paths.keyframes_dir / f"{scene.scene_id}_end.png"
-                planned.append(
-                    PlannedItem(
-                        item_id=f"{scene.scene_id}_end",
-                        output_path=end_out,
-                        cached=is_cached(end_out, force=force_scene),
-                        estimated_credits=0,
-                        description=f"Keyframe final ({ctx.keyframe_aspect_ratio.value})",
-                    )
-                )
         return GatePlan(gate_number=self.gate_number, name=self.name, items=planned)
+
+    def _sync_fallback_copy(
+        self, paths: WorkspacePaths, item: AgentPromptItem, out_path: Path, force: bool
+    ) -> None:
+        if item.name.endswith("_start") and item.scene_id and out_path.exists():
+            fallback_copy = paths.video_dir / f"{item.scene_id}.png"
+            if not fallback_copy.exists() or force:
+                shutil.copy2(out_path, fallback_copy)
 
     def run(self, paths: WorkspacePaths, ctx: ExecutionContext) -> GateResult:
         if ctx.executor is None:
             raise RuntimeError("Se requiere FlowFailoverExecutor para ejecutar Compuerta 2.")
 
         paths.ensure_output_dirs()
-        scenes = parse_scene_keyframes(paths.scene_keyframes)
         results: List[GateItemResult] = []
+        pending: List[Tuple[AgentPromptItem, Path, List[Path], bool]] = []
 
-        for scene in scenes:
-            if not ctx.should_run_scene(scene.scene_id):
+        for item in self._collect_items(paths):
+            scene_id = item.scene_id or item.name
+            if not ctx.should_run_scene(scene_id):
                 continue
-            force_scene = ctx.effective_force_for_scene(scene.scene_id)
-            refs, missing_refs = self._resolve_refs(paths, scene)
-            start_out = paths.keyframes_dir / f"{scene.scene_id}_start.png"
-            fallback_copy = paths.video_dir / f"{scene.scene_id}.png"
+            force_scene = ctx.effective_force_for_scene(scene_id)
+            out_path = paths.keyframes_dir / f"{item.name}.png"
 
-            if missing_refs and not is_cached(start_out, force=force_scene):
+            if is_cached(out_path, force=force_scene):
+                self._sync_fallback_copy(paths, item, out_path, force=force_scene)
                 results.append(
                     GateItemResult(
-                        item_id=f"{scene.scene_id}_start",
+                        item_id=item.name,
+                        status="CACHED",
+                        output_path=out_path,
+                    )
+                )
+                continue
+
+            refs, missing_refs = self._resolve_item_refs(paths, item)
+            if missing_refs:
+                results.append(
+                    GateItemResult(
+                        item_id=item.name,
                         status="FAILED",
-                        output_path=start_out,
+                        output_path=out_path,
                         message=(
                             f"Faltan imágenes de referencia locales en disco: {missing_refs}. "
                             "Ejecuta la Compuerta 1 primero para mantener consistencia."
@@ -101,110 +132,114 @@ class Gate2Keyframes:
                 )
                 continue
 
-            if not scene.start_prompt:
-                results.append(
-                    GateItemResult(
-                        item_id=f"{scene.scene_id}_start",
-                        status="SKIPPED",
-                        message="Sin prompt inicial.",
-                    )
-                )
-                continue
+            pending.append((item, out_path, refs, force_scene))
 
-            if is_cached(start_out, force=force_scene):
-                results.append(
-                    GateItemResult(
-                        item_id=f"{scene.scene_id}_start",
-                        status="CACHED",
-                        output_path=start_out,
+        if not pending:
+            return GateResult(gate_number=self.gate_number, name=self.name, results=results)
+
+        pending_items = [entry[0] for entry in pending]
+        entry_map = {entry[0].name: entry for entry in pending}
+
+        for chunk in chunk_agent_items(pending_items):
+            batch_prompt = build_agent_batch_prompt(
+                chunk,
+                media_kind="image",
+                aspect_ratio=ctx.keyframe_aspect_ratio.value,
+                model_name="Nano Banana 2.1",
+            )
+            expected_outputs = {it.name: entry_map[it.name][1] for it in chunk}
+            upload_assets: List[Path] = []
+            seen_uploads: set[Path] = set()
+            for it in chunk:
+                for ref_path in entry_map[it.name][2]:
+                    if ref_path not in seen_uploads:
+                        seen_uploads.add(ref_path)
+                        upload_assets.append(ref_path)
+
+            batch_req = AgentBatchRequest(
+                prompt=batch_prompt,
+                expected_outputs=expected_outputs,
+                media_kind="image",
+                aspect_ratio=ctx.keyframe_aspect_ratio,
+                model_name="Nano Banana 2.1",
+                upload_assets=upload_assets,
+                flow_project_name=paths.project_name,
+            )
+
+            def _op(session, _acc, _chunk=chunk, _req=batch_req):
+                if hasattr(session, "run_agent_batch"):
+                    return session.run_agent_batch(_req)
+                saved: Dict[str, Path] = {}
+                failed: Dict[str, str] = {}
+                for it in _chunk:
+                    _, out_p, ref_list, _ = entry_map[it.name]
+                    extra_refs = list(ref_list)
+                    if it.name.endswith("_end") and it.scene_id:
+                        start_cand = paths.keyframes_dir / f"{it.scene_id}_start.png"
+                        if start_cand.exists() and start_cand not in extra_refs:
+                            extra_refs = [start_cand] + extra_refs
+                    img_req = ImageRequest(
+                        prompt=it.prompt,
+                        output_path=out_p,
+                        aspect_ratio=ctx.keyframe_aspect_ratio,
+                        reference_images=extra_refs,
+                        variations=1,
+                        flow_project_name=paths.project_name,
                     )
+                    try:
+                        r = session.generate_image(img_req)
+                        saved[it.name] = r.output_path
+                    except FlowExecutionError as exc:
+                        failed[it.name] = str(exc)
+                return AgentBatchResult(
+                    saved=saved, failed=failed, account_id=_acc.account_id
                 )
-            else:
-                req_start = ImageRequest(
-                    prompt=scene.start_prompt,
-                    output_path=start_out,
-                    aspect_ratio=ctx.keyframe_aspect_ratio,
-                    reference_images=refs,
-                    variations=1,
-                    flow_project_name=f"{paths.project_name} - C2 Keyframes",
+
+            print(
+                f"[Compuerta 2] Agente de Flow: generando lote de {len(chunk)} keyframe(s)...",
+                file=sys.stderr,
+                flush=True,
+            )
+            try:
+                batch_res: AgentBatchResult = ctx.executor.execute(
+                    _op,
+                    estimated_credits=0,
+                    operation_name="image",
+                    model_name="Nano Banana 2.1",
+                    project_name=paths.project_name,
                 )
-                try:
-                    res = ctx.executor.execute(
-                        lambda session, _acc, r=req_start: session.generate_image(r),
-                        estimated_credits=0,
-                        operation_name="image",
-                        model_name="Nano Banana 2.1",
-                        project_name=paths.project_name,
-                        is_regeneration=start_out.exists(),
-                    )
-                    results.append(
-                        GateItemResult(
-                            item_id=f"{scene.scene_id}_start",
-                            status="GENERATED",
-                            output_path=res.output_path,
-                            account_id=res.account_id,
+                for it in chunk:
+                    _, out_p, _, force_s = entry_map[it.name]
+                    if it.name in batch_res.saved:
+                        self._sync_fallback_copy(paths, it, batch_res.saved[it.name], force=force_s)
+                        results.append(
+                            GateItemResult(
+                                item_id=it.name,
+                                status="GENERATED",
+                                output_path=batch_res.saved[it.name],
+                                account_id=batch_res.account_id,
+                            )
                         )
-                    )
-                except FlowExecutionError as exc:
+                    else:
+                        results.append(
+                            GateItemResult(
+                                item_id=it.name,
+                                status="FAILED",
+                                output_path=out_p,
+                                message=batch_res.failed.get(
+                                    it.name, "No generado por el Agente de Flow."
+                                ),
+                            )
+                        )
+            except FlowExecutionError as exc:
+                for it in chunk:
                     results.append(
                         GateItemResult(
-                            item_id=f"{scene.scene_id}_start",
+                            item_id=it.name,
                             status="FAILED",
-                            output_path=start_out,
+                            output_path=entry_map[it.name][1],
                             message=str(exc),
                         )
                     )
-                    continue
-
-            if start_out.exists() and (not fallback_copy.exists() or force_scene):
-                shutil.copy2(start_out, fallback_copy)
-
-            if scene.flow_mode == "Start-to-End" and scene.end_prompt:
-                end_out = paths.keyframes_dir / f"{scene.scene_id}_end.png"
-                if is_cached(end_out, force=force_scene):
-                    results.append(
-                        GateItemResult(
-                            item_id=f"{scene.scene_id}_end",
-                            status="CACHED",
-                            output_path=end_out,
-                        )
-                    )
-                else:
-                    end_refs = [start_out] + refs if start_out.exists() else refs
-                    req_end = ImageRequest(
-                        prompt=scene.end_prompt,
-                        output_path=end_out,
-                        aspect_ratio=ctx.keyframe_aspect_ratio,
-                        reference_images=end_refs,
-                        variations=1,
-                        flow_project_name=f"{paths.project_name} - C2 Keyframes",
-                    )
-                    try:
-                        res_end = ctx.executor.execute(
-                            lambda session, _acc, r=req_end: session.generate_image(r),
-                            estimated_credits=0,
-                            operation_name="image",
-                            model_name="Nano Banana 2.1",
-                            project_name=paths.project_name,
-                            is_regeneration=end_out.exists(),
-                        )
-                        results.append(
-                            GateItemResult(
-                                item_id=f"{scene.scene_id}_end",
-                                status="GENERATED",
-                                output_path=res_end.output_path,
-                                account_id=res_end.account_id,
-                            )
-                        )
-                    except FlowExecutionError as exc:
-                        results.append(
-                            GateItemResult(
-                                item_id=f"{scene.scene_id}_end",
-                                status="FAILED",
-                                output_path=end_out,
-                                message=str(exc),
-                            )
-                        )
 
         return GateResult(gate_number=self.gate_number, name=self.name, results=results)
-

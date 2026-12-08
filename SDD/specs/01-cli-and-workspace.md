@@ -67,5 +67,5 @@ El CLI debe exponer subcomandos claros agrupados por dominio:
 ## 3. Decisiones Técnicas Confirmadas (`SPEC-01`)
 
 - **Lenguaje / Runtime del CLI:** Python utilizando **Typer** (o Click).
-- **Formatos de Entrada Agnósticos:** Se soportarán únicamente los formatos Markdown actuales (`character_sheets.md`, `object_sheets.md`, `scene_keyframes_9x16.md`, `sound_script.md`), cargados desde el directorio de entrada/trabajo especificado por el usuario.
+- **Formatos de Entrada Agnósticos:** Se soportan los archivos de texto estructurado para el Agente de Flow (`Referencias*.txt`, `Lista_Prompts_Keyframes*.txt`, `Lista_Prompts_Animaciones*.txt`) con prioridad cuando existan en `prompts/`, manteniendo retrocompatibilidad total con los archivos Markdown actuales (`character_sheets.md`, `object_sheets.md`, `location_sheets.md`, `scene_keyframes_9x16.md` / `scene_keyframes_16x9.md`, `sound_script.md` / `sound_script_long.md`), los cuales se traducen automáticamente al formato del Agente de Flow cuando no existan los `.txt`.
 

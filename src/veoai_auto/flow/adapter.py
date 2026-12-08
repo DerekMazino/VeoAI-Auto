@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from enum import Enum
 from pathlib import Path
-from typing import List, Optional, Protocol
+from typing import Dict, List, Optional, Protocol
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -201,6 +201,30 @@ class FlowResult(BaseModel):
     variations_saved: List[Path] = Field(default_factory=list)
 
 
+class AgentBatchRequest(BaseModel):
+    """Solicitud de generación por lote mediante el Agente de Google Flow."""
+
+    prompt: str
+    expected_outputs: Dict[str, Path]
+    media_kind: str = "image"  # "image" | "video"
+    aspect_ratio: AspectRatio = AspectRatio.PORTRAIT
+    model_name: Optional[str] = None
+    upload_assets: List[Path] = Field(default_factory=list)
+    flow_project_name: Optional[str] = None
+    video_resolution: VideoResolution = VideoResolution.RES_1080P
+
+
+class AgentBatchResult(BaseModel):
+    """Resultado de un lote ejecutado mediante el Agente de Google Flow."""
+
+    saved: Dict[str, Path] = Field(default_factory=dict)
+    failed: Dict[str, str] = Field(default_factory=dict)
+    account_id: str
+    credits_before: Optional[int] = None
+    credits_after: Optional[int] = None
+    credits_spent: Optional[int] = None
+
+
 class FlowSession(Protocol):
     """Sesión activa sobre una cuenta específica de Google Flow."""
 
@@ -210,6 +234,7 @@ class FlowSession(Protocol):
     def generate_image(self, request: ImageRequest) -> FlowResult: ...
     def generate_video(self, request: VideoRequest) -> FlowResult: ...
     def generate_music(self, request: MusicRequest) -> FlowResult: ...
+    def run_agent_batch(self, request: AgentBatchRequest) -> AgentBatchResult: ...
     def close(self) -> None: ...
 
 
