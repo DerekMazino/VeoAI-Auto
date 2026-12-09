@@ -56,6 +56,9 @@ def run_command(
     audio_step: str = typer.Option(
         "all", "--audio-step", help="Etapa de Compuerta 4: music, sfx, voices o all."
     ),
+    montage_step: str = typer.Option(
+        "all", "--montage-step", help="Etapa de Compuerta 5: subtitles, render o all."
+    ),
     gcp_project: Optional[str] = typer.Option(
         None, "--gcp-project", help="Google Cloud Project ID para Vertex AI Lyria."
     ),
@@ -213,6 +216,7 @@ def run_command(
         video_aspect_ratio=long_ar,
         gcp_project=gcp_project,
         audio_step=audio_step,
+        montage_step=montage_step,
         scenes_filter=scenes_filter,
         is_long_form=is_long,
         burn_subs=burn_subs,

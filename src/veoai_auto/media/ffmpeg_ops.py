@@ -510,7 +510,7 @@ def build_montage_command(
             filter_parts.append(
                 f"[{input_idx}:v]scale={kb_w}:{kb_h}:force_original_aspect_ratio=increase,"
                 f"crop={kb_w}:{kb_h},{kb_filter},"
-                f"setpts=PTS-STARTPTS[v{idx}]"
+                f"trim=duration={target_dur:.4f},setpts=PTS-STARTPTS[v{idx}]"
             )
         v_labels.append(f"[v{idx}]")
         input_idx += 1

@@ -34,10 +34,10 @@ class Gate5Montage:
             srt_out is None or is_cached(srt_out, force=ctx.force)
         )
         effective_burn = (not landscape) if ctx.burn_subs is None else ctx.burn_subs
-        return GatePlan(
-            gate_number=self.gate_number,
-            name=self.name,
-            items=[
+        step = (ctx.montage_step or "all").lower()
+        items: List[PlannedItem] = []
+        if step in ("all", "subtitles"):
+            items.append(
                 PlannedItem(
                     item_id="subtitles",
                     output_path=srt_out or subs_out,
@@ -47,7 +47,10 @@ class Gate5Montage:
                         if landscape
                         else "Transcripción palabra por palabra (.ass)"
                     ),
-                ),
+                )
+            )
+        if step in ("all", "render"):
+            items.append(
                 PlannedItem(
                     item_id="master_video",
                     output_path=master_out,
@@ -57,8 +60,12 @@ class Gate5Montage:
                         if effective_burn
                         else "Render final FFmpeg (_Master.mp4 limpio sin subtítulos quemados)"
                     ),
-                ),
-            ],
+                )
+            )
+        return GatePlan(
+            gate_number=self.gate_number,
+            name=self.name,
+            items=items,
         )
 
     def run(self, paths: WorkspacePaths, ctx: ExecutionContext) -> GateResult:
@@ -71,63 +78,66 @@ class Gate5Montage:
         srt_out = paths.output_dir / "subtitles.srt" if landscape else None
         master_out = paths.output_dir / f"{paths.project_name}_Master.mp4"
 
+        step = (ctx.montage_step or "all").lower()
         subs_cached = is_cached(subs_out, force=ctx.force) and (
             srt_out is None or is_cached(srt_out, force=ctx.force)
         )
-        if subs_cached:
-            results.append(
-                GateItemResult(item_id="subtitles", status="CACHED", output_path=subs_out)
-            )
-        else:
-            extra = " + subtitles.srt" if srt_out else ""
-            print(
-                f"[Compuerta 5] Transcribiendo subtítulos ({ctx.whisper_model}) con blindaje ortográfico{extra}...",
-                file=sys.stderr,
-                flush=True,
-            )
-            sig = inspect.signature(transcribe_to_ass)
-            kwargs = {}
-            if "landscape" in sig.parameters:
-                kwargs["landscape"] = landscape
-            if "output_srt" in sig.parameters:
-                kwargs["output_srt"] = srt_out
-            if "paths" in sig.parameters:
-                kwargs["paths"] = paths
-            if "whisper_model" in sig.parameters:
-                kwargs["whisper_model"] = ctx.whisper_model
-            transcribe_to_ass(voiceover, subs_out, **kwargs)
-            print(
-                f"[Compuerta 5] ✓ subtitles.ass{extra} generado.",
-                file=sys.stderr,
-                flush=True,
-            )
-            results.append(
-                GateItemResult(item_id="subtitles", status="GENERATED", output_path=subs_out)
-            )
-
-        if is_cached(master_out, force=ctx.force):
-            results.append(
-                GateItemResult(item_id="master_video", status="CACHED", output_path=master_out)
-            )
-        else:
-            burn_label = "subtítulos quemados" if effective_burn else "máster limpio sin subtítulos"
-            print(
-                f"[Compuerta 5] Renderizando {master_out.name} con FFmpeg ({burn_label}, -14 LUFS)...",
-                file=sys.stderr,
-                flush=True,
-            )
-            rsig = inspect.signature(render_master_video)
-            rkwargs = {}
-            if "landscape" in rsig.parameters:
-                rkwargs["landscape"] = landscape
-            if "burn_subs" in rsig.parameters:
-                rkwargs["burn_subs"] = effective_burn
-            render_master_video(paths, master_out, subs_out, **rkwargs)
-            print(f"[Compuerta 5] ✓ {master_out.name} completado.", file=sys.stderr, flush=True)
-            results.append(
-                GateItemResult(
-                    item_id="master_video", status="GENERATED", output_path=master_out
+        if step in ("all", "subtitles"):
+            if subs_cached:
+                results.append(
+                    GateItemResult(item_id="subtitles", status="CACHED", output_path=subs_out)
                 )
-            )
+            else:
+                extra = " + subtitles.srt" if srt_out else ""
+                print(
+                    f"[Compuerta 5] Transcribiendo subtítulos ({ctx.whisper_model}) con blindaje ortográfico{extra}...",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                sig = inspect.signature(transcribe_to_ass)
+                kwargs = {}
+                if "landscape" in sig.parameters:
+                    kwargs["landscape"] = landscape
+                if "output_srt" in sig.parameters:
+                    kwargs["output_srt"] = srt_out
+                if "paths" in sig.parameters:
+                    kwargs["paths"] = paths
+                if "whisper_model" in sig.parameters:
+                    kwargs["whisper_model"] = ctx.whisper_model
+                transcribe_to_ass(voiceover, subs_out, **kwargs)
+                print(
+                    f"[Compuerta 5] ✓ subtitles.ass{extra} generado.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                results.append(
+                    GateItemResult(item_id="subtitles", status="GENERATED", output_path=subs_out)
+                )
+
+        if step in ("all", "render"):
+            if is_cached(master_out, force=ctx.force):
+                results.append(
+                    GateItemResult(item_id="master_video", status="CACHED", output_path=master_out)
+                )
+            else:
+                burn_label = "subtítulos quemados" if effective_burn else "máster limpio sin subtítulos"
+                print(
+                    f"[Compuerta 5] Renderizando {master_out.name} con FFmpeg ({burn_label}, -14 LUFS)...",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                rsig = inspect.signature(render_master_video)
+                rkwargs = {}
+                if "landscape" in rsig.parameters:
+                    rkwargs["landscape"] = landscape
+                if "burn_subs" in rsig.parameters:
+                    rkwargs["burn_subs"] = effective_burn
+                render_master_video(paths, master_out, subs_out, **rkwargs)
+                print(f"[Compuerta 5] ✓ {master_out.name} completado.", file=sys.stderr, flush=True)
+                results.append(
+                    GateItemResult(
+                        item_id="master_video", status="GENERATED", output_path=master_out
+                    )
+                )
 
         return GateResult(gate_number=self.gate_number, name=self.name, results=results)

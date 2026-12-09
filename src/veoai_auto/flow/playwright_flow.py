@@ -1200,6 +1200,9 @@ class PlaywrightFlowSession:
         asset_stem = file_path.stem
         if asset_stem in self._known_project_assets:
             return
+        if self._find_media_url_by_asset_name(asset_stem, "image", set()) is not None:
+            self._known_project_assets.add(asset_stem)
+            return
         self._dismiss_overlays()
         add_btn = self._find_first_locator(
             (
@@ -1207,7 +1210,7 @@ class PlaywrightFlowSession:
                 "button[aria-label*='ingredientes' i]",
                 "button[aria-label*='ingredients' i]",
             ),
-            timeout_ms=3_000,
+            timeout_ms=5_000,
         )
         if add_btn is None:
             add_btns = [
@@ -1217,7 +1220,7 @@ class PlaywrightFlowSession:
                 add_btn = add_btns[-1]
         if add_btn is None:
             return
-        add_btn.click(timeout=3_000)
+        add_btn.click(timeout=10_000, no_wait_after=True)
         self._page.wait_for_timeout(600)
 
         search_selectors = (

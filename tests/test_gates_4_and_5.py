@@ -259,6 +259,7 @@ def test_spelling_shield_srt_and_clean_long_form_montage(tmp_path: Path) -> None
     assert "ass=" not in joined_clean
     assert "-map [vbase]" in joined_clean
     assert "zoompan=" in joined_clean
+    assert "trim=duration=4.0000,setpts=PTS-STARTPTS[v1]" in joined_clean
 
     # Con burn_subs=True explícito en largo sí quema subtítulos
     cmd_burn = build_montage_command(

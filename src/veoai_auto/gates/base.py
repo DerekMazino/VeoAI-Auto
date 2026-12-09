@@ -85,6 +85,7 @@ class ExecutionContext:
     video_aspect_ratio: AspectRatio = AspectRatio.PORTRAIT
     gcp_project: Optional[str] = None
     audio_step: str = "all"
+    montage_step: str = "all"
     scenes_filter: Optional[List[str]] = None
     is_long_form: bool = False
     burn_subs: Optional[bool] = None

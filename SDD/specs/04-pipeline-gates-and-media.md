@@ -71,7 +71,8 @@ Consolidación aprobada del flujo completo:
   - **Política de subtítulos por formato (`--burn-subs` / `--no-burn-subs`):**
     - En **Shorts (`9:16`)**: genera `subtitles.ass` (destaque amarillo palabra por palabra) y los quema en `_Master.mp4` por defecto.
     - En **Videos Largos (`16:9`)**: genera **`subtitles.srt`** (para YouTube Studio) + `subtitles.ass` (`DocDefault`, frases limpias) y exporta `_Master.mp4` **limpio sin subtítulos quemados por defecto**.
-  - Sincronizar duración de cada escena: recorte de `4 px` (`HAIRLINE_TRIM_PX = 4`) + `setpts` en clips `.mp4` de Veo, y **4 movimientos Ken Burns 2.5D** (zoom in/out + pan izq/der) en escenas `.png` de `16:9`.
+  - Sincronizar duración de cada escena: recorte de `4 px` (`HAIRLINE_TRIM_PX = 4`) + `setpts` en clips `.mp4` de Veo, y **4 movimientos Ken Burns 2.5D** (zoom in/out + pan izq/der) con `trim=duration=<target_dur>` tras `zoompan` en escenas `.png` de `16:9`.
+  - Soportar `--montage-step all|subtitles|render` para permitir re-renderizar únicamente `_Master.mp4` (`--montage-step render --force`) sin regenerar subtítulos ya transcritos.
   - Mezclar voz + música (con sidechain ducking) + SFX con `adelay`.
   - Renderizar `<ID>_Master.mp4` (`libx264` + `aac`) y aplicar normalización de sonoridad EBU R128 en 2 pasadas (`-c:v copy`, `-14.00 LUFS / -1.50 dBTP`).
 - **Salidas:** `<output-dir>/output/<PROYECTO>_Master.mp4`, `subtitles.ass` y `subtitles.srt` (en Videos Largos).

@@ -89,6 +89,9 @@ veoai run --work-dir /ruta/a/mi_proyecto --gate 3 --scene S_02,S_03 --resolution
 # Ejecutar un video largo (usa cuenta primaria, exporta _Master.mp4 limpio + subtitles.srt y permite --whisper-model medium)
 veoai run --work-dir /ruta/a/video_largo --gate all --project-type long --whisper-model medium
 
+# Re-renderizar únicamente el video maestro en Compuerta 5 sin regenerar subtítulos
+veoai run --work-dir /ruta/a/video_largo --gate 5 --project-type long --montage-step render --force
+
 # Autorizar explícitamente la cuenta principal en un Short si las alternativas se agotaron
 veoai run --work-dir /ruta/a/mi_short --gate 3 --allow-primary
 
