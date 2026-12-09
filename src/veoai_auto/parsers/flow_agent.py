@@ -242,7 +242,7 @@ def build_agent_batch_prompt(
             "to the generated video."
         )
     elif category_label:
-        resolved_model = model_name or "Nano Banana 2.1"
+        resolved_model = model_name or "Nano Banana 3"
         header = (
             f"Generate ONLY 1 single image output (1 variation / x1, never 2) for each "
             f"{category_label} reference listed below in {aspect_ratio} aspect ratio using "
@@ -250,7 +250,7 @@ def build_agent_batch_prompt(
             "(without file extension) to the generated asset so it can be referenced later with @."
         )
     else:
-        resolved_model = model_name or "Nano Banana 2.1"
+        resolved_model = model_name or "Nano Banana 3"
         header = (
             f"Generate ONLY 1 single image output (1 variation / x1, never 2) for each keyframe "
             f"listed below in {aspect_ratio} aspect ratio using {resolved_model}. Use every "

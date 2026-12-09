@@ -1099,7 +1099,7 @@ class PlaywrightFlowSession:
             media_kind="image",
             ratio_value=request.aspect_ratio.value,
             variations=request.variations,
-            model_name=request.model_name or "Nano Banana 2.1",
+            model_name=request.model_name or "Nano Banana 3",
         )
 
         self._clear_prompt_attachments()
@@ -1229,18 +1229,22 @@ class PlaywrightFlowSession:
         self._known_project_assets.add(asset_stem)
         self._dismiss_overlays()
 
-    def _click_agent_confirm_button(self, timeout_seconds: float = 45.0) -> bool:
-        """Espera el plan del Agente de Flow y pulsa el botón de confirmación/inicio."""
+    def _click_agent_confirm_button(self, timeout_seconds: float = 60.0) -> bool:
+        """Espera el plan/cálculo de créditos del Agente y pulsa 'Aprobar siempre en el proyecto' (Opción B)."""
         confirm_selectors = (
+            "button:has-text('Aprobar siempre en el proyecto')",
+            "button:has-text('Always approve in project')",
+            "button:has-text('Always approve in this project')",
+            "button:has-text('Aprobar siempre')",
+            "button:has-text('Always approve')",
+            "button:has-text('Aprobar')",
+            "button:has-text('Approve')",
             "button:has-text('Iniciar')",
             "button:has-text('Ejecutar')",
-            "button:has-text('Aprobar')",
             "button:has-text('Comenzar')",
             "button:has-text('Continuar')",
-            "button:has-text('Generar')",
             "button:has-text('Start')",
             "button:has-text('Run')",
-            "button:has-text('Approve')",
             "button:has-text('Proceed')",
             "button:has-text('Continue')",
             "button:has-text('Confirm')",
@@ -1260,49 +1264,84 @@ class PlaywrightFlowSession:
             self._page.wait_for_timeout(1_500)
         return False
 
+    @staticmethod
+    def _candidate_asset_names(asset_name: str, media_kind: str) -> List[str]:
+        """Genera nombres válidos visibles en Flow (sin extensión) para `asset_name`."""
+        names = [asset_name]
+        if media_kind == "video" and asset_name.lower().endswith("_video"):
+            base = asset_name[:-6]
+            if base and base not in names:
+                names.append(base)
+            if base.lower().endswith("_end"):
+                start_alias = base[:-4] + "_start"
+                if start_alias not in names:
+                    names.append(start_alias)
+        return names
+
     def _find_media_url_by_asset_name(
         self, asset_name: str, media_kind: str, already_seen: set[str]
     ) -> Optional[str]:
-        """Busca en la galería la tarjeta cuyo nombre visible coincide con `asset_name`."""
+        """Busca la tarjeta individual más específica cuyo título exacto coincide con `asset_name`."""
+        candidate_names = self._candidate_asset_names(asset_name, media_kind)
         try:
             url = self._page.evaluate(
-                """({name, kind, seen}) => {
-                    const target = name.trim().toLowerCase();
+                """({names, kind, seen}) => {
+                    const targets = (names || []).map(n => n.trim().toLowerCase()).filter(Boolean);
                     const seenSet = new Set(seen || []);
-                    const cards = Array.from(document.querySelectorAll('div, li, article'));
-                    for (const el of cards) {
+                    const nodes = Array.from(document.querySelectorAll('div, li, article'));
+                    const matches = [];
+                    for (const el of nodes) {
                         if (el.closest('.cdk-overlay-container')) continue;
-                        const text = (el.innerText || '').toLowerCase();
-                        if (!text.includes(target)) continue;
-                        if (text.length > 400) continue;
+                        const rawText = (el.innerText || '').trim();
+                        if (!rawText || rawText.length > 350) continue;
+                        const lines = rawText
+                            .split(/\\r?\\n/)
+                            .map(l => l.trim().toLowerCase().replace(/\\.(png|jpg|jpeg|webp|mp4)$/i, ''))
+                            .filter(Boolean);
+                        const matchedIdx = targets.findIndex(t => lines.includes(t));
+                        if (matchedIdx === -1) continue;
+
                         if (kind === 'video') {
-                            const vid = el.querySelector('video[src], video source[src]');
-                            if (vid && vid.getAttribute('src') && !seenSet.has(vid.getAttribute('src'))) {
-                                return vid.getAttribute('src');
+                            const vids = Array.from(el.querySelectorAll('video[src], video source[src]'))
+                                .map(v => v.getAttribute('src'))
+                                .filter(Boolean);
+                            const uniqueVids = Array.from(new Set(vids));
+                            if (uniqueVids.length === 1 && !seenSet.has(uniqueVids[0])) {
+                                matches.push({ priority: matchedIdx, len: rawText.length, url: uniqueVids[0] });
+                                continue;
                             }
-                            if (text.includes('play_circle')) {
-                                const img = el.querySelector('img[src]');
-                                if (img && img.getAttribute('src') && !seenSet.has(img.getAttribute('src'))) {
-                                    return img.getAttribute('src');
+                            if (rawText.toLowerCase().includes('play_circle')) {
+                                const imgs = Array.from(el.querySelectorAll('img[src]'))
+                                    .filter(img => !img.closest('button'))
+                                    .map(img => img.getAttribute('src'))
+                                    .filter(Boolean);
+                                const uniqueImgs = Array.from(new Set(imgs));
+                                if (uniqueImgs.length === 1 && !seenSet.has(uniqueImgs[0])) {
+                                    matches.push({ priority: matchedIdx, len: rawText.length, url: uniqueImgs[0] });
                                 }
                             }
                         } else {
-                            const img = el.querySelector('img[src]');
-                            if (
-                                img &&
-                                img.getAttribute('src') &&
-                                img.complete &&
-                                img.naturalWidth >= 256 &&
-                                !img.closest('button') &&
-                                !seenSet.has(img.getAttribute('src'))
-                            ) {
-                                return img.getAttribute('src');
+                            if (rawText.toLowerCase().includes('play_circle')) continue;
+                            const imgs = Array.from(el.querySelectorAll('img[src]'))
+                                .filter(img =>
+                                    img.complete &&
+                                    img.naturalWidth >= 256 &&
+                                    !img.closest('button') &&
+                                    !img.closest('[contenteditable]')
+                                )
+                                .map(img => img.getAttribute('src'))
+                                .filter(Boolean);
+                            const uniqueImgs = Array.from(new Set(imgs));
+                            if (uniqueImgs.length === 1 && !seenSet.has(uniqueImgs[0])) {
+                                matches.push({ priority: matchedIdx, len: rawText.length, url: uniqueImgs[0] });
                             }
                         }
                     }
-                    return null;
+                    if (!matches.length) return null;
+                    matches.sort((a, b) => (a.priority - b.priority) || (a.len - b.len));
+                    return matches[0].url;
                 }""",
-                {"name": asset_name, "kind": media_kind, "seen": list(already_seen)},
+                {"names": candidate_names, "kind": media_kind, "seen": list(already_seen)},
             )
             return str(url) if url else None
         except Exception:
@@ -1360,29 +1399,20 @@ class PlaywrightFlowSession:
         media_kind: str,
         video_resolution: str,
     ) -> bool:
-        """Descarga un asset individual generado por el Agente a `output_path`."""
+        """Descarga en alta resolución (2K/1K imagen; 1080p/720p video), sin guardar miniaturas."""
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        if media_kind == "image" and self._try_download_image_card(media_url, output_path):
-            return True
-        if media_kind == "video" and self._try_download_video_card(
-            media_url, output_path, video_resolution
-        ):
-            return True
-        try:
-            resp = self._context.request.get(media_url, timeout=60_000)
-            ctype = (resp.headers.get("content-type") or "").lower()
-            if media_kind == "video" and ctype and "video" not in ctype:
-                return False
-            if resp.ok and resp.body():
-                output_path.write_bytes(resp.body())
-                return output_path.exists() and output_path.stat().st_size > 0
-        except Exception:
-            pass
+        if media_kind == "image":
+            return self._try_download_image_card(media_url, output_path)
+        if media_kind == "video":
+            return self._try_download_video_card(media_url, output_path, video_resolution)
         return False
 
     def run_agent_batch(self, request: AgentBatchRequest) -> AgentBatchResult:
         """Ejecuta un lote de generación (hasta 24 prompts) usando el Agente de Flow."""
-        self._ensure_flow_ready(project_name=request.flow_project_name)
+        self._ensure_flow_ready(
+            force_new=request.create_new_project,
+            project_name=request.flow_project_name,
+        )
         for asset_path in request.upload_assets:
             if asset_path.exists() and asset_path.stat().st_size > 0:
                 self._ensure_asset_in_project(asset_path)
@@ -1419,8 +1449,8 @@ class PlaywrightFlowSession:
         gen_btn.click()
         self._page.wait_for_timeout(2_500)
 
-        # Esperar el plan del Agente y pulsar el botón de confirmación/inicio
-        self._click_agent_confirm_button(timeout_seconds=45.0)
+        # Esperar el plan/cálculo de créditos del Agente y pulsar 'Aprobar siempre en el proyecto'
+        self._click_agent_confirm_button(timeout_seconds=60.0)
 
         pending: Dict[str, Path] = dict(request.expected_outputs)
         saved: Dict[str, Path] = {}
@@ -1463,27 +1493,13 @@ class PlaywrightFlowSession:
                 break
             self._page.wait_for_timeout(int(self._poll_interval * 1_000))
 
-        # Respaldo final: si quedaron URLs nuevas sin etiqueta legible, emparejarlas en orden
-        if pending:
-            unclaimed = [
-                u for u in self._collect_agent_gallery_srcs(request.media_kind) if u not in claimed_urls
-            ]
-            for asset_name, media_url in zip(list(pending.keys()), unclaimed):
-                out_path = pending[asset_name]
-                if self._download_agent_media(
-                    media_url,
-                    out_path,
-                    request.media_kind,
-                    request.video_resolution.value,
-                ):
-                    claimed_urls.add(media_url)
-                    saved[asset_name] = out_path
-                    self._known_project_assets.add(asset_name)
-                    del pending[asset_name]
-
+        # Nunca emparejar por posición arbitraria (evita cruzar S_01_start con S_02_start).
+        # Si algún insumo no pudo descargarse en alta resolución, reportar cuenta y proyecto para búsqueda manual.
         for asset_name in pending:
             failed[asset_name] = (
-                f"No se encontró o no pudo descargarse '{asset_name}' tras {int(total_timeout)}s."
+                f"No se pudo descargar '{asset_name}' en alta resolución "
+                f"(cuenta: '{self.account.account_id}', proyecto: '{request.flow_project_name or ''}'). "
+                "Verifica o descárgalo manualmente desde esa cuenta."
             )
 
         credits_after = self.sync_credits()

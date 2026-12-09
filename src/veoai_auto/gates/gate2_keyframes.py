@@ -145,7 +145,7 @@ class Gate2Keyframes:
                 chunk,
                 media_kind="image",
                 aspect_ratio=ctx.keyframe_aspect_ratio.value,
-                model_name="Nano Banana 2.1",
+                model_name="Nano Banana 3",
             )
             expected_outputs = {it.name: entry_map[it.name][1] for it in chunk}
             upload_assets: List[Path] = []
@@ -161,9 +161,10 @@ class Gate2Keyframes:
                 expected_outputs=expected_outputs,
                 media_kind="image",
                 aspect_ratio=ctx.keyframe_aspect_ratio,
-                model_name="Nano Banana 2.1",
+                model_name="Nano Banana 3",
                 upload_assets=upload_assets,
                 flow_project_name=paths.project_name,
+                create_new_project=False,
             )
 
             def _op(session, _acc, _chunk=chunk, _req=batch_req):
@@ -205,7 +206,7 @@ class Gate2Keyframes:
                     _op,
                     estimated_credits=0,
                     operation_name="image",
-                    model_name="Nano Banana 2.1",
+                    model_name="Nano Banana 3",
                     project_name=paths.project_name,
                 )
                 for it in chunk:
@@ -226,8 +227,11 @@ class Gate2Keyframes:
                                 item_id=it.name,
                                 status="FAILED",
                                 output_path=out_p,
+                                account_id=batch_res.account_id,
                                 message=batch_res.failed.get(
-                                    it.name, "No generado por el Agente de Flow."
+                                    it.name,
+                                    f"No descargado desde cuenta '{batch_res.account_id}' "
+                                    f"(proyecto '{paths.project_name}').",
                                 ),
                             )
                         )

@@ -171,6 +171,8 @@ def test_gates_1_to_3_flow_agent_and_partial_failover(tmp_path: Path) -> None:
         ["LOC_01"],
     ]
     assert all(req.flow_project_name == "SH-080" for _, req in recorded_batches[:3])
+    assert [req.create_new_project for _, req in recorded_batches[:3]] == [True, False, False]
+    assert all(req.model_name == "Nano Banana 3" for _, req in recorded_batches[:3])
     assert all(acc == "acc1" for acc, _ in recorded_batches[:3])
 
     r2 = Gate2Keyframes().run(paths, ctx)
@@ -178,6 +180,8 @@ def test_gates_1_to_3_flow_agent_and_partial_failover(tmp_path: Path) -> None:
     assert (paths.video_dir / "S_01.png").exists()
     assert (paths.video_dir / "S_02.png").exists()
     assert recorded_batches[3][1].flow_project_name == "SH-080"
+    assert recorded_batches[3][1].create_new_project is False
+    assert recorded_batches[3][1].model_name == "Nano Banana 3"
 
     r3 = Gate3Video().run(paths, ctx)
     assert r3.generated_count == 2
@@ -277,4 +281,21 @@ def test_gate3_splits_5_on_alt_50_credits_and_6th_on_primary(tmp_path: Path) -> 
     assert calls[1][0] == "flow_main"
     assert list(calls[1][1].expected_outputs.keys()) == ["S_06_start_video"]
     assert [p.name for p in calls[1][1].upload_assets] == ["S_06_start.png"]
+
+
+def test_video_candidate_asset_names() -> None:
+    from veoai_auto.flow.playwright_flow import PlaywrightFlowSession
+
+    assert PlaywrightFlowSession._candidate_asset_names("S_01_start_video", "video") == [
+        "S_01_start_video",
+        "S_01_start",
+    ]
+    assert PlaywrightFlowSession._candidate_asset_names("S_04_end_video", "video") == [
+        "S_04_end_video",
+        "S_04_end",
+        "S_04_start",
+    ]
+    assert PlaywrightFlowSession._candidate_asset_names("S_01_start", "image") == [
+        "S_01_start",
+    ]
 

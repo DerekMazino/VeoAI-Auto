@@ -225,6 +225,7 @@ class AccountPoolManager:
         now: Optional[datetime] = None,
         allow_reserved: bool = False,
         prefer_reserved: bool = False,
+        require_reserved: bool = False,
         approval_callback: Optional[Callable[[AccountRecord], bool]] = None,
     ) -> AccountRecord:
         """Selecciona la mejor cuenta disponible respetando reserva de cuenta principal."""
@@ -268,7 +269,21 @@ class AccountPoolManager:
                     f"(saldo total activo: {total})."
                 )
 
-            if prefer_reserved:
+            if require_reserved:
+                reserved_eligible = [a for a in all_eligible if a.reserved_for_long_form]
+                if not reserved_eligible:
+                    reserved_all = [a for a in non_disabled if a.reserved_for_long_form]
+                    total_primary = sum(
+                        a.credits_remaining
+                        for a in reserved_all
+                        if a.status == AccountStatus.ACTIVE
+                    )
+                    raise AllAccountsExhaustedError(
+                        f"La cuenta primaria reservada para videos largos no tiene al menos "
+                        f"{min_credits} créditos disponibles (saldo primaria: {total_primary})."
+                    )
+                eligible = reserved_eligible
+            elif prefer_reserved:
                 reserved_eligible = [a for a in all_eligible if a.reserved_for_long_form]
                 eligible = reserved_eligible if reserved_eligible else all_eligible
             elif allow_reserved:

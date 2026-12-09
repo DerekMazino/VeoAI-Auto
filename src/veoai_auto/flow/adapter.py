@@ -13,7 +13,7 @@ from veoai_auto.core.errors import FlowExecutionError, ValidationError
 from veoai_auto.core.models import AccountRecord
 
 SUPPORTED_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
-ACTIVE_IMAGE_MODELS = ("Nano Banana 2.1", "Nano Banana 2 Lite", "Nano Banana Pro")
+ACTIVE_IMAGE_MODELS = ("Nano Banana 3", "Nano Banana 2.1", "Nano Banana 2 Lite", "Nano Banana Pro")
 ACTIVE_VIDEO_MODELS = ("Veo 3.1 - Lite", "Omni 1.2 Flash")
 _AR_FLAG_RE = re.compile(r"\s*--ar\s+\d+:\d+\s*", re.IGNORECASE)
 
@@ -211,6 +211,7 @@ class AgentBatchRequest(BaseModel):
     model_name: Optional[str] = None
     upload_assets: List[Path] = Field(default_factory=list)
     flow_project_name: Optional[str] = None
+    create_new_project: bool = False
     video_resolution: VideoResolution = VideoResolution.RES_1080P
 
 

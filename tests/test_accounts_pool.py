@@ -174,3 +174,23 @@ def test_zero_credit_image_reuses_exhausted_account(tmp_path: Path) -> None:
     # Video operations (min_credits=10) skip exhausted alt1 and pick alt2
     assert mgr.acquire_account(min_credits=10, now=now).account_id == "alt2"
 
+
+def test_long_form_requires_primary_account_exclusively(tmp_path: Path) -> None:
+    mgr = _make_manager(tmp_path)
+    now = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
+    mgr.add_account("alt1", priority=1, daily_allowance=50, now=now)
+    mgr.add_account(
+        "flow_main",
+        plan="pro",
+        priority=10,
+        daily_allowance=50,
+        monthly_allowance=1000,
+        reserved_for_long_form=True,
+        now=now,
+    )
+    assert mgr.acquire_account(min_credits=10, now=now, require_reserved=True).account_id == "flow_main"
+    # If primary is exhausted, Long-Form must notify/raise instead of falling back to alt1
+    mgr.mark_exhausted("flow_main", now=now)
+    with pytest.raises(AllAccountsExhaustedError):
+        mgr.acquire_account(min_credits=10, now=now, require_reserved=True)
+

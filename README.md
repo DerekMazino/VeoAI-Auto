@@ -28,7 +28,7 @@ playwright install chromium
 Las cuentas y perfiles persistentes se almacenan fuera de tus proyectos multimedia (por defecto en `~/.veoai/`, configurable con `VEOAI_HOME`).
 - **Créditos diarios gratis (50/día):** se recargan **24 horas después de la primera generación del ciclo** en cualquier tipo de cuenta.
 - **Planes de pago (`plus`, `pro`, `ultra`):** recargan su cuota mensual (`--monthly-allowance`) el día configurado (`--monthly-reset-day`).
-- **Cuenta principal reservada (`--reserved`):** reservada y **priorizada primero** para videos largos (`--project-type long` o `format: long_form`). En Shorts solo se usa si las cuentas alternativas se agotan y el usuario lo aprueba (`--allow-primary` o confirmación interactiva).
+- **Cuenta principal reservada (`--reserved`):** los **videos largos** (`--project-type long` / `long_form`) se ejecutan **siempre** en la cuenta primaria (notificando si no tiene créditos suficientes). Los **Shorts** usan cuentas alternas y notifican al usuario para solicitar autorización (`--allow-primary` o confirmación interactiva) si ninguna alterna tiene saldo.
 - **Generación de imágenes (`0` créditos):** Compuertas 1 y 2 usan una sola cuenta y no rotan por saldo.
 
 ```bash
@@ -69,7 +69,8 @@ El CLI no asume rutas fijas: puedes apuntar a cualquier proyecto con `--work-dir
 | **5** | Subtítulos `.ass`, Montaje Final (`_Master.mp4`) y normalización EBU R128 (`-14 LUFS / -1.5 dBTP`) | `faster-whisper` + `ffmpeg` |
 
 ### Modo Agente de Flow y Archivos de Entrada (`prompts/`)
-- **Un solo proyecto unificado por episodio (con reutilización):** antes de crear un proyecto nuevo en Google Flow, verifica si ya existe uno con el nombre del episodio y trabaja sobre él; Compuertas 1, 2 y 3 comparten el mismo proyecto para mantener disponibles todas las referencias `@CHAR_XX`, `@PROP_XX`, `@LOC_XX` y `@S_XX_start`/`@S_XX_end`.
+- **Un solo proyecto unificado por episodio (C1 crea, C2/C3 reutilizan):** Compuerta 1 crea el proyecto `<PROYECTO>`; Compuertas 2 y 3 detectan si `<PROYECTO>` ya existe en Flow y lo abren directamente para compartir todas las referencias `@CHAR_XX`, `@PROP_XX`, `@LOC_XX` y `@S_XX_start`/`@S_XX_end`.
+- **Modelos, aprobación y descargas estrictas:** `Nano Banana 3` (`2K`) para imágenes, `Veo 3.1 - Lite` (`1080p`, mínimo `720p`) para videos, confirmación automática **"Aprobar siempre en el proyecto"** (Opción B) en el Agente de Flow, y descarga estricta por nombre exacto (sin miniaturas ni cruces; si falla una descarga se reporta la cuenta y proyecto donde se generó).
 - **Entradas `.txt` (prioritarias):** `prompts/Referencias*.txt`, `prompts/Lista_Prompts_Keyframes*.txt` y `prompts/Lista_Prompts_Animaciones*.txt` (ej. `Referencias_SH-080.txt`).
 - **Retrocompatibilidad `.md`:** si no existen los `.txt`, `VeoAI_Auto` lee `character_sheets.md`, `object_sheets.md`, `location_sheets.md` y `scene_keyframes_*.md` y los traduce automáticamente al formato del Agente de Flow.
 - **Lotes de hasta 24 prompts:** para videos largos con más de 24 prompts, el envío se divide automáticamente en bloques de máximo 24 elementos.

@@ -104,13 +104,14 @@ class Gate1References:
             "other": "visual",
         }
 
+        first_batch = True
         for kind, group in group_reference_items(pending_items):
             for chunk in chunk_agent_items(group):
                 batch_prompt = build_agent_batch_prompt(
                     chunk,
                     media_kind="image",
                     aspect_ratio=ctx.ref_aspect_ratio.value,
-                    model_name="Nano Banana 2.1",
+                    model_name="Nano Banana 3",
                     category_label=category_labels.get(kind, "visual"),
                 )
                 expected_outputs = {it.name: out_map[it.name] for it in chunk}
@@ -119,9 +120,11 @@ class Gate1References:
                     expected_outputs=expected_outputs,
                     media_kind="image",
                     aspect_ratio=ctx.ref_aspect_ratio,
-                    model_name="Nano Banana 2.1",
+                    model_name="Nano Banana 3",
                     flow_project_name=paths.project_name,
+                    create_new_project=first_batch,
                 )
+                first_batch = False
 
                 def _op(session, _acc, _chunk=chunk, _req=batch_req):
                     if hasattr(session, "run_agent_batch"):
@@ -155,7 +158,7 @@ class Gate1References:
                         _op,
                         estimated_credits=0,
                         operation_name="image",
-                        model_name="Nano Banana 2.1",
+                        model_name="Nano Banana 3",
                         project_name=paths.project_name,
                     )
                     for it in chunk:
@@ -174,8 +177,11 @@ class Gate1References:
                                     item_id=it.name,
                                     status="FAILED",
                                     output_path=out_map[it.name],
+                                    account_id=batch_res.account_id,
                                     message=batch_res.failed.get(
-                                        it.name, "No generado por el Agente de Flow."
+                                        it.name,
+                                        f"No descargado desde cuenta '{batch_res.account_id}' "
+                                        f"(proyecto '{paths.project_name}').",
                                     ),
                                 )
                             )

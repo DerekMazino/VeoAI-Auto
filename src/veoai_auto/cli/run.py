@@ -191,6 +191,7 @@ def run_command(
         headless=not headed,
         allow_reserved=use_reserved,
         prefer_reserved=is_long,
+        require_reserved=is_long,
         approval_callback=_ask_primary,
     )
     ctx = ExecutionContext(
@@ -232,4 +233,8 @@ def run_command(
             f"[cyan]{r.cached_count} cacheados[/cyan], "
             f"[red]{r.failed_count} fallidos[/red]"
         )
+        for item in r.results:
+            if item.status == "FAILED":
+                acc_tag = f" [cuenta: {item.account_id}]" if item.account_id else ""
+                console.print(f"  [red]✗ {item.item_id}{acc_tag}:[/red] {item.message}")
 

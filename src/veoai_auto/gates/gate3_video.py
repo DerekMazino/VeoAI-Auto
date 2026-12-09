@@ -150,7 +150,7 @@ class Gate3Video:
         pending_items = [entry[0] for entry in pending]
         entry_map = {entry[0].name: entry for entry in pending}
         completed_all: Dict[str, Tuple[Path, str]] = {}
-        failed_all: Dict[str, str] = {}
+        failed_all: Dict[str, Tuple[str, str]] = {}
         initial_mtimes: Dict[str, Optional[float]] = {
             it.name: (
                 entry_map[it.name][2].stat().st_mtime
@@ -234,7 +234,7 @@ class Gate3Video:
                         completed_all[name] = (saved_path, res.account_id)
                     for name, err_msg in res.failed.items():
                         if name not in completed_all:
-                            failed_all[name] = err_msg
+                            failed_all[name] = (err_msg, res.account_id)
                     if res.credits_spent is None:
                         res.credits_spent = len(res.saved) * 10
                     return res
@@ -263,7 +263,7 @@ class Gate3Video:
                         completed_all[it.name] = (vres.output_path, vres.account_id)
                     except FlowExecutionError as exc:
                         failed[it.name] = str(exc)
-                        failed_all[it.name] = str(exc)
+                        failed_all[it.name] = (str(exc), _acc.account_id)
                 return AgentBatchResult(
                     saved=saved,
                     failed=failed,
@@ -288,7 +288,7 @@ class Gate3Video:
                 _sync_fresh_on_disk()
                 for it in pending_items:
                     if it.name not in completed_all and it.name not in failed_all:
-                        failed_all[it.name] = str(exc)
+                        failed_all[it.name] = (str(exc), last_account_id[0])
                 break
 
         for it in pending_items:
@@ -304,13 +304,18 @@ class Gate3Video:
                     )
                 )
             else:
+                err_msg, acc_id = failed_all.get(
+                    it.name, ("no descargado", last_account_id[0])
+                )
+                acc_note = f" | cuenta: '{acc_id}', proyecto: '{paths.project_name}'" if acc_id else ""
                 results.append(
                     GateItemResult(
                         item_id=s_id,
                         status="FAILED",
                         output_path=out_mp4,
+                        account_id=acc_id or None,
                         message=(
-                            f"Falló en Flow ({failed_all.get(it.name, 'no descargado')}); "
+                            f"Falló en Flow ({err_msg}{acc_note}); "
                             "el montaje usará Ken Burns 2.5D como fallback."
                         ),
                     )
