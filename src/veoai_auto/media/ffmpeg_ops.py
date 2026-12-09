@@ -425,26 +425,27 @@ def load_scene_durations(
 
 
 def build_long_ken_burns(idx: int, frames: int, out_w: int, out_h: int) -> str:
-    """Alterna 4 movimientos cinematográficos 2.5D en 16:9 (zoom in/out + pan izq/der)."""
+    """Alterna 4 movimientos 2.5D en 16:9 interpolados exactamente sobre toda la duración."""
+    denom = max(1, frames - 1)
     variant = idx % 4
     if variant == 0:
         return (
-            f"zoompan=z='min(zoom+0.00035,1.12)':d={frames}:"
+            f"zoompan=z='1.0+0.12*min(on/{denom},1)':d={frames}:"
             f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={out_w}x{out_h}:fps=30"
         )
     if variant == 1:
         return (
-            f"zoompan=z='if(eq(on,1),1.12,max(1.0,zoom-0.00035))':d={frames}:"
+            f"zoompan=z='1.12-0.12*min(on/{denom},1)':d={frames}:"
             f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={out_w}x{out_h}:fps=30"
         )
     if variant == 2:
         return (
             f"zoompan=z='1.08':d={frames}:"
-            f"x='(iw-iw/zoom)*(on/{frames})':y='ih/2-(ih/zoom/2)':s={out_w}x{out_h}:fps=30"
+            f"x='(iw-iw/zoom)*min(on/{denom},1)':y='ih/2-(ih/zoom/2)':s={out_w}x{out_h}:fps=30"
         )
     return (
         f"zoompan=z='1.08':d={frames}:"
-        f"x='(iw-iw/zoom)*(1-on/{frames})':y='ih/2-(ih/zoom/2)':s={out_w}x{out_h}:fps=30"
+        f"x='(iw-iw/zoom)*(1-min(on/{denom},1))':y='ih/2-(ih/zoom/2)':s={out_w}x{out_h}:fps=30"
     )
 
 
@@ -501,12 +502,16 @@ def build_montage_command(
             if landscape:
                 kb_filter = build_long_ken_burns(idx, frames, out_w, out_h)
             else:
+                denom = max(1, frames - 1)
                 zoom_expr = (
-                    "min(zoom+0.0008,1.15)"
+                    f"1.0+0.15*min(on/{denom},1)"
                     if idx % 2 == 0
-                    else "if(lte(on,1),1.15,max(1.0,zoom-0.0008))"
+                    else f"1.15-0.15*min(on/{denom},1)"
                 )
-                kb_filter = f"zoompan=z='{zoom_expr}':d={frames}:s={out_w}x{out_h}:fps=30"
+                kb_filter = (
+                    f"zoompan=z='{zoom_expr}':d={frames}:"
+                    f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={out_w}x{out_h}:fps=30"
+                )
             filter_parts.append(
                 f"[{input_idx}:v]scale={kb_w}:{kb_h}:force_original_aspect_ratio=increase,"
                 f"crop={kb_w}:{kb_h},{kb_filter},"
