@@ -190,3 +190,88 @@ def test_normalize_audio_loudness_two_pass(tmp_path: Path, monkeypatch) -> None:
     assert "measured_TP=-6.07" in pass2_str
     assert "linear=true" in pass2_str
 
+
+def test_spelling_shield_srt_and_clean_long_form_montage(tmp_path: Path) -> None:
+    from veoai_auto.media.ffmpeg_ops import (
+        VisualAsset,
+        WordTiming,
+        apply_spelling_correction,
+        build_srt_subtitles,
+        build_spelling_context,
+    )
+
+    proj = tmp_path / "EP-002"
+    (proj / "audio").mkdir(parents=True)
+    (proj / "video").mkdir(parents=True)
+    (proj / "output").mkdir(parents=True)
+    (proj / "audio" / "sound_script_long.md").write_text(
+        '#### [00:00] ESCENA L_01\n> "En el laboratorio de Kózyrev en Dikson ocurrió algo."\n',
+        encoding="utf-8",
+    )
+    paths = WorkspacePaths.resolve(work_dir=proj)
+    ctx = build_spelling_context(paths)
+
+    # Alineación fonética determinista y nombres propios desde el guion del proyecto
+    assert apply_spelling_correction("cosirev", ctx) == "Kózyrev"
+    assert apply_spelling_correction("dixon", ctx) == "Dikson"
+    assert apply_spelling_correction("horisonte", ctx) == "horizonte"
+    assert apply_spelling_correction("ultimo", ctx) == "último"
+
+    # Generación de subtitles.srt con corrección de frases
+    srt_path = proj / "output" / "subtitles.srt"
+    words = [
+        WordTiming(word="Un", start=0.0, end=0.4),
+        WordTiming(word="sobresellado", start=0.4, end=1.0),
+        WordTiming(word="en", start=1.0, end=1.2),
+        WordTiming(word="Dikson.", start=1.2, end=1.8),
+    ]
+    build_srt_subtitles(words, srt_path, chunk_size=6)
+    srt_content = srt_path.read_text(encoding="utf-8")
+    assert "00:00:00,000 --> 00:00:01,800" in srt_content
+    assert "sobre sellado" in srt_content
+
+    # Montaje largo (landscape=True): limpio por defecto (sin filtro ass=), 4px trim en mp4 y 4-way Ken Burns en png
+    clip = proj / "video" / "L_01.mp4"
+    img = proj / "video" / "L_02.png"
+    voice = proj / "audio" / "voiceover_master.mp3"
+    ass = proj / "output" / "subtitles.ass"
+    clip.write_bytes(b"mp4")
+    img.write_bytes(b"png")
+    voice.write_bytes(b"mp3")
+    ass.write_text("[Script Info]\n", encoding="utf-8")
+
+    cmd_clean = build_montage_command(
+        ffmpeg_bin="ffmpeg",
+        assets=[
+            VisualAsset("L_01", clip, True),
+            VisualAsset("L_02", img, False),
+        ],
+        durations={"L_01": 4.0, "L_02": 4.0},
+        voiceover_mp3=voice,
+        subtitles_ass=ass,
+        output_master=proj / "output" / "EP-002_Master.mp4",
+        total_voice_duration=8.0,
+        clip_durations={"L_01": 5.0},
+        landscape=True,
+    )
+    joined_clean = " ".join(cmd_clean)
+    assert "crop=iw-8:ih-8:4:4" in joined_clean
+    assert "ass=" not in joined_clean
+    assert "-map [vbase]" in joined_clean
+    assert "zoompan=" in joined_clean
+
+    # Con burn_subs=True explícito en largo sí quema subtítulos
+    cmd_burn = build_montage_command(
+        ffmpeg_bin="ffmpeg",
+        assets=[VisualAsset("L_01", clip, True)],
+        durations={"L_01": 4.0},
+        voiceover_mp3=voice,
+        subtitles_ass=ass,
+        output_master=proj / "output" / "EP-002_Master.mp4",
+        total_voice_duration=4.0,
+        clip_durations={"L_01": 5.0},
+        landscape=True,
+        burn_subs=True,
+    )
+    assert "ass=" in " ".join(cmd_burn)
+

@@ -5,15 +5,30 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from veoai_auto.core.errors import ExternalToolError, ValidationError
 from veoai_auto.core.workspace import WorkspacePaths
 from veoai_auto.media.audio_engines import probe_duration_seconds, require_ffmpeg_tools
 
 _SCENE_ID_RE = re.compile(r"((?:S|L)_\d+)", re.IGNORECASE)
+HAIRLINE_TRIM_PX = 4
+
+GENERIC_SPELLING_FIXES: Dict[str, str] = {
+    "horisonte": "horizonte",
+    "horisontes": "horizontes",
+    "ultimo": "último",
+    "cronicas": "crónicas",
+}
+
+GENERIC_PHRASE_FIXES: List[Tuple[str, str]] = [
+    (r"\bsobresellado\b", "sobre sellado"),
+    (r"\bantepicos\b", "ante picos"),
+    (r"\bsu gestión psicológica\b", "su sugestión psicológica"),
+]
 
 ASS_HEADER = """[Script Info]
 ScriptType: v4.00+
@@ -39,7 +54,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: ShortsDefault,Montserrat Black,54,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,3,2,2,80,80,72,1
+Style: DocDefault,Montserrat Bold,52,&H00FFFFFF,&H0000FFFF,&H00000000,&H90000000,-1,0,0,0,100,100,0.5,0,1,4,2,2,140,140,68,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -60,6 +75,186 @@ class VisualAsset:
     is_video: bool
 
 
+def _strip_accents(text: str) -> str:
+    nfkd = unicodedata.normalize("NFD", text)
+    return "".join(ch for ch in nfkd if unicodedata.category(ch) != "Mn")
+
+
+def _spanish_phonetic_key(word: str) -> str:
+    """Clave fonética determinista para español (seseo, yeísmo, b/v, h muda, tildes)."""
+    w = _strip_accents(word.lower())
+    w = re.sub(r"[^a-zñ]", "", w)
+    if not w:
+        return ""
+    w = w.replace("ch", "C")
+    w = w.replace("qu", "k")
+    w = w.replace("x", "ks")
+    w = re.sub(r"c([ei])", r"s\1", w)
+    w = w.replace("c", "k")
+    w = w.replace("z", "s")
+    w = w.replace("v", "b")
+    w = w.replace("ll", "y")
+    w = re.sub(r"y(?![aeiou])", "i", w)
+    w = re.sub(r"g([ei])", r"j\1", w)
+    w = w.replace("h", "")
+    return w
+
+
+def apply_phrase_fixes(text: str) -> str:
+    """Corrige errores frecuentes de segmentación de frases en Whisper español."""
+    def _repl(match: re.Match, replacement: str) -> str:
+        return (
+            replacement[0].upper() + replacement[1:]
+            if match.group(0)[:1].isupper()
+            else replacement
+        )
+
+    for pattern, replacement in GENERIC_PHRASE_FIXES:
+        text = re.sub(
+            pattern,
+            lambda m, r=replacement: _repl(m, r),
+            text,
+            flags=re.IGNORECASE,
+        )
+    return text
+
+
+def build_spelling_context(paths: Optional[WorkspacePaths] = None) -> Dict[str, Any]:
+    """Extrae vocabulario canónico, claves fonéticas y nombres propios desde el guion y `state.json`."""
+    raw_texts: List[str] = []
+    if paths is not None:
+        if paths.sound_script.exists():
+            content = paths.sound_script.read_text(encoding="utf-8")
+            quoted_lines = [
+                line.lstrip(">").strip()
+                for line in content.splitlines()
+                if line.strip().startswith(">")
+            ]
+            spoken = [ln for ln in quoted_lines if ln[:1] in ('"', "“", "«")]
+            if spoken:
+                raw_texts.extend(re.sub(r"<[^>]+>", " ", ln).strip() for ln in spoken)
+            elif quoted_lines:
+                raw_texts.extend(quoted_lines)
+            else:
+                raw_texts.append(content)
+
+        state_file = paths.input_root / "state.json"
+        if state_file.exists():
+            try:
+                st = json.loads(state_file.read_text(encoding="utf-8"))
+                meta = st.get("short_metadata") or st.get("episode_metadata") or {}
+                for key in ("working_title", "title", "core_hook", "final_payoff", "closing_question"):
+                    if meta.get(key):
+                        raw_texts.append(str(meta[key]))
+            except Exception:
+                pass
+
+    full_reference = " ".join(raw_texts)
+    tokens = re.findall(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+", full_reference)
+
+    canonical_vocab: Dict[str, str] = {}
+    phonetic_buckets: Dict[str, Set[str]] = {}
+    for tok in tokens:
+        low = tok.lower()
+        if low not in canonical_vocab:
+            canonical_vocab[low] = low
+        pkey = _spanish_phonetic_key(tok)
+        if len(pkey) >= 4:
+            phonetic_buckets.setdefault(pkey, set()).add(low)
+
+    lowercase_seen = {tok.lower() for tok in tokens if tok == tok.lower()}
+    proper_names: Set[str] = set()
+    for ref in raw_texts:
+        clean = re.sub(r"\s+", " ", ref).strip()
+        if not clean:
+            continue
+        for m in re.finditer(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+", clean):
+            word = m.group(0)
+            if not word[0].isupper():
+                continue
+            low_word = word.lower()
+            if low_word in lowercase_seen or low_word in GENERIC_SPELLING_FIXES:
+                continue
+            prev = clean[: m.start()].rstrip()
+            if not prev or prev[-1] in '.:;!?…"\'«¡¿':
+                continue
+            proper_names.add(low_word)
+    proper_names.update(_strip_accents(name) for name in list(proper_names))
+
+    phonetic_unique: Dict[str, str] = {}
+    for pkey, forms in phonetic_buckets.items():
+        if len(forms) == 1:
+            only_low = next(iter(forms))
+            phonetic_unique[pkey] = canonical_vocab[only_low]
+
+    return {
+        "canonical_vocab": canonical_vocab,
+        "phonetic_unique": phonetic_unique,
+        "proper_names": proper_names,
+    }
+
+
+def apply_spelling_correction(raw_word: str, spelling_ctx: Dict[str, Any]) -> str:
+    """Corrige ortografía y tildes de un token de Whisper preservando puntuación."""
+    m = re.match(
+        r"^([^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]*)([A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+)([^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]*)$",
+        raw_word.strip(),
+    )
+    if not m:
+        return raw_word.strip()
+
+    prefix, core, suffix = m.groups()
+    low = core.lower()
+    canonical_vocab = spelling_ctx.get("canonical_vocab", {})
+    phonetic_unique = spelling_ctx.get("phonetic_unique", {})
+    proper_names = spelling_ctx.get("proper_names", set())
+
+    corrected = core
+    if low in GENERIC_SPELLING_FIXES:
+        corrected = GENERIC_SPELLING_FIXES[low]
+    elif low in canonical_vocab:
+        corrected = canonical_vocab[low]
+    else:
+        pkey = _spanish_phonetic_key(core)
+        if pkey in phonetic_unique:
+            corrected = phonetic_unique[pkey]
+
+    if corrected:
+        corr_low = corrected.lower()
+        if core.isupper() and len(core) > 1:
+            corrected = corrected.upper()
+        elif (
+            low in proper_names
+            or corr_low in proper_names
+            or _strip_accents(corr_low) in proper_names
+            or core[0].isupper()
+        ):
+            corrected = corrected[0].upper() + corrected[1:]
+        else:
+            corrected = corrected[0].lower() + corrected[1:]
+
+    return f"{prefix}{corrected}{suffix}"
+
+
+def _synthesize_word_timings(text: str, start: float, end: float) -> List[WordTiming]:
+    """Reconstruye tiempos por palabra cuando Whisper omite `word_timestamps` en el primer segmento."""
+    words = [w for w in (text or "").split() if w.strip()]
+    if not words:
+        return []
+    span = max(0.05, float(end) - float(start))
+    weights = [max(1, len(re.sub(r"[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]", "", w))) for w in words]
+    total_weight = sum(weights)
+    timed: List[WordTiming] = []
+    cursor = float(start)
+    for idx, (w, weight) in enumerate(zip(words, weights)):
+        dur = span * (weight / total_weight)
+        w_start = cursor
+        w_end = float(end) if idx == len(words) - 1 else min(cursor + dur, float(end))
+        timed.append(WordTiming(word=w, start=w_start, end=w_end))
+        cursor = w_end
+    return timed
+
+
 def format_ass_time(seconds: float) -> str:
     """Convierte segundos a formato de tiempo ASS (`H:MM:SS.cs`)."""
     cs_total = max(0, int(round(seconds * 100)))
@@ -69,36 +264,77 @@ def format_ass_time(seconds: float) -> str:
     return f"{hours}:{minutes:02d}:{secs:02d}.{cs:02d}"
 
 
+def format_srt_time(seconds: float) -> str:
+    """Convierte segundos a formato de tiempo SRT (`HH:MM:SS,mmm`)."""
+    ms_total = max(0, int(round(seconds * 1000)))
+    hours, rem = divmod(ms_total, 3_600_000)
+    minutes, rem = divmod(rem, 60_000)
+    secs, millis = divmod(rem, 1000)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d},{millis:03d}"
+
+
+def build_srt_subtitles(
+    words: List[WordTiming],
+    output_srt: Path,
+    chunk_size: int = 6,
+) -> Path:
+    """Genera archivo `.srt` con frases limpias listas para YouTube Studio."""
+    blocks: List[str] = []
+    idx = 1
+    for i in range(0, len(words), chunk_size):
+        chunk = words[i : i + chunk_size]
+        if not chunk:
+            continue
+        start_str = format_srt_time(chunk[0].start)
+        end_str = format_srt_time(max(chunk[-1].end, chunk[0].start + 0.05))
+        phrase = apply_phrase_fixes(" ".join(w.word.strip() for w in chunk))
+        blocks.append(f"{idx}\n{start_str} --> {end_str}\n{phrase}\n")
+        idx += 1
+    output_srt.parent.mkdir(parents=True, exist_ok=True)
+    output_srt.write_text("\n".join(blocks), encoding="utf-8")
+    return output_srt
+
+
 def build_ass_subtitles(
     words: List[WordTiming],
     output_ass: Path,
-    chunk_size: int = 3,
+    chunk_size: Optional[int] = None,
     landscape: bool = False,
 ) -> Path:
-    """Genera archivo `.ass` con bloques de 3 palabras en mayúsculas y destaque amarillo."""
+    """Genera `.ass` (frases limpias `DocDefault` en 16:9; 3 palabras con destaque amarillo en 9:16)."""
+    eff_chunk = chunk_size if chunk_size is not None else (6 if landscape else 3)
     lines: List[str] = [ASS_HEADER_16X9 if landscape else ASS_HEADER]
-    for i in range(0, len(words), chunk_size):
-        chunk = words[i : i + chunk_size]
-        for active_idx, active_word in enumerate(chunk):
-            start_str = format_ass_time(active_word.start)
-            end_time = (
-                chunk[active_idx + 1].start
-                if active_idx + 1 < len(chunk)
-                else active_word.end
-            )
-            end_str = format_ass_time(max(end_time, active_word.start + 0.05))
 
-            parts: List[str] = []
-            for j, w in enumerate(chunk):
-                upper = w.word.strip().upper()
-                if j == active_idx:
-                    parts.append(r"{\c&H0000FFFF&\fscx108\fscy108}" + upper + r"{\r}")
-                else:
-                    parts.append(r"{\c&H00FFFFFF&\fscx100\fscy100}" + upper)
-            dialogue_text = " ".join(parts)
-            lines.append(
-                f"Dialogue: 0,{start_str},{end_str},ShortsDefault,,0,0,0,,{dialogue_text}"
-            )
+    for i in range(0, len(words), eff_chunk):
+        chunk = words[i : i + eff_chunk]
+        if not chunk:
+            continue
+        if landscape:
+            start_str = format_ass_time(chunk[0].start)
+            end_str = format_ass_time(max(chunk[-1].end, chunk[0].start + 0.05))
+            phrase = apply_phrase_fixes(" ".join(w.word.strip() for w in chunk))
+            lines.append(f"Dialogue: 0,{start_str},{end_str},DocDefault,,0,0,0,,{phrase}")
+        else:
+            for active_idx, active_word in enumerate(chunk):
+                start_str = format_ass_time(active_word.start)
+                end_time = (
+                    chunk[active_idx + 1].start
+                    if active_idx + 1 < len(chunk)
+                    else active_word.end
+                )
+                end_str = format_ass_time(max(end_time, active_word.start + 0.05))
+
+                parts: List[str] = []
+                for j, w in enumerate(chunk):
+                    upper = w.word.strip().upper()
+                    if j == active_idx:
+                        parts.append(r"{\c&H0000FFFF&\fscx108\fscy108}" + upper + r"{\r}")
+                    else:
+                        parts.append(r"{\c&H00FFFFFF&\fscx100\fscy100}" + upper)
+                dialogue_text = " ".join(parts)
+                lines.append(
+                    f"Dialogue: 0,{start_str},{end_str},ShortsDefault,,0,0,0,,{dialogue_text}"
+                )
 
     output_ass.parent.mkdir(parents=True, exist_ok=True)
     output_ass.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -109,8 +345,11 @@ def transcribe_to_ass(
     voiceover_mp3: Path,
     output_ass: Path,
     landscape: bool = False,
+    output_srt: Optional[Path] = None,
+    paths: Optional[WorkspacePaths] = None,
+    whisper_model: str = "small",
 ) -> Path:
-    """Transcribe `voiceover_master.mp3` con `faster-whisper` y genera `subtitles.ass`."""
+    """Transcribe `voiceover_master.mp3` con `faster-whisper`, blindaje ortográfico y `.srt` opcional."""
     try:
         from faster_whisper import WhisperModel
     except ImportError as exc:
@@ -118,17 +357,27 @@ def transcribe_to_ass(
             "faster-whisper no está instalado. Ejecuta: pip install '.[media]'"
         ) from exc
 
-    model = WhisperModel("small", device="cpu", compute_type="int8")
+    spelling_ctx = build_spelling_context(paths)
+    model = WhisperModel(whisper_model, device="cpu", compute_type="int8")
     segments, _ = model.transcribe(
         str(voiceover_mp3), language="es", word_timestamps=True
     )
     words: List[WordTiming] = []
     for seg in segments:
-        for w in getattr(seg, "words", []) or []:
-            if w.word and w.word.strip():
-                words.append(
-                    WordTiming(word=w.word.strip(), start=float(w.start), end=float(w.end))
-                )
+        raw_words = [w for w in (getattr(seg, "words", None) or []) if w.word and w.word.strip()]
+        if not raw_words and (getattr(seg, "text", "") or "").strip():
+            timed_tokens = _synthesize_word_timings(seg.text, float(seg.start), float(seg.end))
+        else:
+            timed_tokens = [
+                WordTiming(word=w.word.strip(), start=float(w.start), end=float(w.end))
+                for w in raw_words
+            ]
+        for wt in timed_tokens:
+            fixed = apply_spelling_correction(wt.word, spelling_ctx)
+            words.append(WordTiming(word=fixed, start=wt.start, end=wt.end))
+
+    if output_srt is not None:
+        build_srt_subtitles(words, output_srt, chunk_size=6 if landscape else 3)
     return build_ass_subtitles(words, output_ass, landscape=landscape)
 
 
@@ -175,6 +424,30 @@ def load_scene_durations(
     return {a.scene_id: per_scene for a in assets}
 
 
+def build_long_ken_burns(idx: int, frames: int, out_w: int, out_h: int) -> str:
+    """Alterna 4 movimientos cinematográficos 2.5D en 16:9 (zoom in/out + pan izq/der)."""
+    variant = idx % 4
+    if variant == 0:
+        return (
+            f"zoompan=z='min(zoom+0.00035,1.12)':d={frames}:"
+            f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={out_w}x{out_h}:fps=30"
+        )
+    if variant == 1:
+        return (
+            f"zoompan=z='if(eq(on,1),1.12,max(1.0,zoom-0.00035))':d={frames}:"
+            f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={out_w}x{out_h}:fps=30"
+        )
+    if variant == 2:
+        return (
+            f"zoompan=z='1.08':d={frames}:"
+            f"x='(iw-iw/zoom)*(on/{frames})':y='ih/2-(ih/zoom/2)':s={out_w}x{out_h}:fps=30"
+        )
+    return (
+        f"zoompan=z='1.08':d={frames}:"
+        f"x='(iw-iw/zoom)*(1-on/{frames})':y='ih/2-(ih/zoom/2)':s={out_w}x{out_h}:fps=30"
+    )
+
+
 def build_montage_command(
     ffmpeg_bin: str,
     assets: List[VisualAsset],
@@ -188,8 +461,10 @@ def build_montage_command(
     clip_durations: Optional[Dict[str, float]] = None,
     landscape: bool = False,
     music_tracks: Optional[List[Path]] = None,
+    burn_subs: Optional[bool] = None,
 ) -> List[str]:
-    """Construye el comando `ffmpeg` completo con Ken Burns, subtítulos y ducking."""
+    """Construye el comando `ffmpeg` completo con Ken Burns, subtítulos opcionales y ducking."""
+    effective_burn = (not landscape) if burn_subs is None else burn_subs
     cmd: List[str] = [ffmpeg_bin, "-y"]
     filter_parts: List[str] = []
     v_labels: List[str] = []
@@ -202,6 +477,7 @@ def build_montage_command(
     scene_start_times: Dict[str, float] = {}
     acc_time = 0.0
 
+    trim = HAIRLINE_TRIM_PX
     for idx, asset in enumerate(assets):
         target_dur = durations.get(
             asset.scene_id, total_voice_duration / max(1, len(assets))
@@ -214,29 +490,39 @@ def build_montage_command(
             src_dur = clip_durs.get(asset.scene_id) or target_dur
             pts_factor = max(0.25, target_dur / max(0.1, src_dur))
             filter_parts.append(
-                f"[{input_idx}:v]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"
+                f"[{input_idx}:v]crop=iw-{2 * trim}:ih-{2 * trim}:{trim}:{trim},"
+                f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"
                 f"crop={out_w}:{out_h},setpts={pts_factor:.4f}*PTS,fps=30,"
                 f"trim=duration={target_dur:.3f},setpts=PTS-STARTPTS[v{idx}]"
             )
         else:
             cmd.extend(["-loop", "1", "-t", f"{target_dur:.3f}", "-i", str(asset.path)])
             frames = max(1, int(round(target_dur * 30)))
-            if idx % 2 == 0:
-                zoom_expr = "min(zoom+0.0008,1.15)"
+            if landscape:
+                kb_filter = build_long_ken_burns(idx, frames, out_w, out_h)
             else:
-                zoom_expr = "if(lte(on,1),1.15,max(1.0,zoom-0.0008))"
+                zoom_expr = (
+                    "min(zoom+0.0008,1.15)"
+                    if idx % 2 == 0
+                    else "if(lte(on,1),1.15,max(1.0,zoom-0.0008))"
+                )
+                kb_filter = f"zoompan=z='{zoom_expr}':d={frames}:s={out_w}x{out_h}:fps=30"
             filter_parts.append(
                 f"[{input_idx}:v]scale={kb_w}:{kb_h}:force_original_aspect_ratio=increase,"
-                f"crop={kb_w}:{kb_h},zoompan=z='{zoom_expr}':d={frames}:s={out_w}x{out_h}:fps=30,"
+                f"crop={kb_w}:{kb_h},{kb_filter},"
                 f"setpts=PTS-STARTPTS[v{idx}]"
             )
         v_labels.append(f"[v{idx}]")
         input_idx += 1
 
-    # Concatenar video y quemar subtítulos ASS
-    ass_escaped = str(subtitles_ass.resolve()).replace("\\", "/").replace(":", "\\:")
+    # Concatenar video y quemar subtítulos ASS solo si `effective_burn` está activo
     filter_parts.append(f"{''.join(v_labels)}concat=n={len(v_labels)}:v=1:a=0[vbase]")
-    filter_parts.append(f"[vbase]ass='{ass_escaped}'[vsubs]")
+    if effective_burn:
+        ass_escaped = str(subtitles_ass.resolve()).replace("\\", "/").replace(":", "\\:")
+        filter_parts.append(f"[vbase]ass='{ass_escaped}'[vsubs]")
+        video_map = "[vsubs]"
+    else:
+        video_map = "[vbase]"
 
     # Audio principal (voz)
     voice_idx = input_idx
@@ -308,7 +594,7 @@ def build_montage_command(
         audio_map = f"{voice_idx}:a"
 
     cmd.extend(["-filter_complex", ";".join(filter_parts)])
-    cmd.extend(["-map", "[vsubs]", "-map", audio_map])
+    cmd.extend(["-map", video_map, "-map", audio_map])
     cmd.extend(
         [
             "-c:v",
@@ -414,6 +700,7 @@ def render_master_video(
     output_master: Path,
     subtitles_ass: Path,
     landscape: bool = False,
+    burn_subs: Optional[bool] = None,
 ) -> Path:
     """Ejecuta el montaje completo de Compuerta 5 con `ffmpeg` y normalización a -14 LUFS."""
     ffmpeg, _ = require_ffmpeg_tools()
@@ -457,6 +744,7 @@ def render_master_video(
         clip_durations=clip_durations,
         landscape=landscape,
         music_tracks=act_tracks,
+        burn_subs=burn_subs,
     )
     try:
         subprocess.run(cmd, capture_output=True, check=True)

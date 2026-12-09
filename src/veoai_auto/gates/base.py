@@ -87,6 +87,8 @@ class ExecutionContext:
     audio_step: str = "all"
     scenes_filter: Optional[List[str]] = None
     is_long_form: bool = False
+    burn_subs: Optional[bool] = None
+    whisper_model: str = "small"
 
     def should_run_scene(self, scene_id: str) -> bool:
         """Retorna True si la escena está incluida en `--scene` (o si no hay filtro)."""

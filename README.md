@@ -66,7 +66,7 @@ El CLI no asume rutas fijas: puedes apuntar a cualquier proyecto con `--work-dir
 | **2** | Keyframes de Escena (`Lista_Prompts_Keyframes*.txt` o `.md`, lotes ≤ 24 con `@referencias`) | Google Flow (**Agente de Flow** — Imagen 2K/1K) |
 | **3** | Animación de Video (`Lista_Prompts_Animaciones*.txt` o `.md`, failover parcial en cuentas alternas) | Google Flow (**Agente de Flow** — `Veo 3.1 - Lite`) |
 | **4** | Audio (Música Google Flow Music, SFX, Locución ElevenLabs / `edge-tts`) | Google Flow Music / ElevenLabs / `edge-tts` |
-| **5** | Subtítulos `.ass`, Montaje Final (`_Master.mp4`) y normalización EBU R128 (`-14 LUFS / -1.5 dBTP`) | `faster-whisper` + `ffmpeg` |
+| **5** | Subtítulos `.ass`/`.srt` con blindaje ortográfico, Montaje Final (`_Master.mp4`, limpio en largos) y normalización `-14 LUFS` | `faster-whisper` + `ffmpeg` |
 
 ### Modo Agente de Flow y Archivos de Entrada (`prompts/`)
 - **Un solo proyecto unificado por episodio (C1 crea, C2/C3 reutilizan):** Compuerta 1 crea el proyecto `<PROYECTO>`; Compuertas 2 y 3 detectan si `<PROYECTO>` ya existe en Flow y lo abren directamente para compartir todas las referencias `@CHAR_XX`, `@PROP_XX`, `@LOC_XX` y `@S_XX_start`/`@S_XX_end`.
@@ -86,8 +86,8 @@ veoai run --work-dir /ruta/a/mi_proyecto --from-gate 1 --to-gate 3 --resolution 
 # Regenerar selectivamente solo escenas puntuales en Compuerta 2 o 3
 veoai run --work-dir /ruta/a/mi_proyecto --gate 3 --scene S_02,S_03 --resolution 1080p
 
-# Ejecutar un video largo (habilita cuenta principal reservada automáticamente)
-veoai run --work-dir /ruta/a/video_largo --gate all --project-type long
+# Ejecutar un video largo (usa cuenta primaria, exporta _Master.mp4 limpio + subtitles.srt y permite --whisper-model medium)
+veoai run --work-dir /ruta/a/video_largo --gate all --project-type long --whisper-model medium
 
 # Autorizar explícitamente la cuenta principal en un Short si las alternativas se agotaron
 veoai run --work-dir /ruta/a/mi_short --gate 3 --allow-primary

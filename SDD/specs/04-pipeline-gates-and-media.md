@@ -65,13 +65,16 @@ Consolidación aprobada del flujo completo:
 
 ### Compuerta 5 — Subtítulos y Montaje Final
 - **Entradas:** Clips `.mp4` / keyframes `.png` de Compuertas 2–3 + pistas de audio y `scene_durations.json` de Compuerta 4.
-- **Proceso (heredado de `Spec_2.md`):**
+- **Proceso (heredado de `Spec_2.md` + `montaje_automatico.py`):**
   - Validar `ffmpeg` y `ffprobe`.
-  - Generar subtítulos dinámicos `.ass` palabra por palabra con `faster-whisper` (estilo configurable).
-  - Sincronizar duración de cada escena (`setpts` para `.mp4`, Ken Burns `zoompan` para `.png` fallback).
+  - Transcribir con `faster-whisper` (`--whisper-model small|medium`) aplicando **blindaje ortográfico agnóstico de 3 capas** (alineación fonética determinista contra `sound_script[_long].md` y `state.json`, detección de nombres propios, correcciones genéricas del español y reconstrucción de tiempos si falta el gancho 0–3s).
+  - **Política de subtítulos por formato (`--burn-subs` / `--no-burn-subs`):**
+    - En **Shorts (`9:16`)**: genera `subtitles.ass` (destaque amarillo palabra por palabra) y los quema en `_Master.mp4` por defecto.
+    - En **Videos Largos (`16:9`)**: genera **`subtitles.srt`** (para YouTube Studio) + `subtitles.ass` (`DocDefault`, frases limpias) y exporta `_Master.mp4` **limpio sin subtítulos quemados por defecto**.
+  - Sincronizar duración de cada escena: recorte de `4 px` (`HAIRLINE_TRIM_PX = 4`) + `setpts` en clips `.mp4` de Veo, y **4 movimientos Ken Burns 2.5D** (zoom in/out + pan izq/der) en escenas `.png` de `16:9`.
   - Mezclar voz + música (con sidechain ducking) + SFX con `adelay`.
   - Renderizar `<ID>_Master.mp4` (`libx264` + `aac`) y aplicar normalización de sonoridad EBU R128 en 2 pasadas (`-c:v copy`, `-14.00 LUFS / -1.50 dBTP`).
-- **Salidas:** `<output-dir>/output/<PROYECTO>_Master.mp4` y `subtitles.ass`.
+- **Salidas:** `<output-dir>/output/<PROYECTO>_Master.mp4`, `subtitles.ass` y `subtitles.srt` (en Videos Largos).
 
 ---
 

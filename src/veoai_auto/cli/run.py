@@ -90,6 +90,16 @@ def run_command(
         "--keep-flow-projects",
         help="Conserva los proyectos temporales en Google Flow tras descargar cada archivo.",
     ),
+    burn_subs: Optional[bool] = typer.Option(
+        None,
+        "--burn-subs/--no-burn-subs",
+        help="Quema subtítulos en el video (por defecto: sí en Shorts, no en Videos Largos).",
+    ),
+    whisper_model: str = typer.Option(
+        "small",
+        "--whisper-model",
+        help="Modelo faster-whisper para subtítulos en Compuerta 5 (ej. small, medium).",
+    ),
     json_output: bool = typer.Option(False, "--json", help="Salida en formato JSON."),
 ) -> None:
     """Ejecuta el pipeline multimedia por compuertas sobre un directorio agnóstico."""
@@ -205,6 +215,8 @@ def run_command(
         audio_step=audio_step,
         scenes_filter=scenes_filter,
         is_long_form=is_long,
+        burn_subs=burn_subs,
+        whisper_model=whisper_model,
     )
     try:
         results = orchestrator.run(paths, gate_numbers, ctx)
