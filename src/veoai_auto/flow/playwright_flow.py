@@ -464,17 +464,20 @@ class PlaywrightFlowSession:
         if direct is not None:
             return direct
 
+        self._dismiss_overlays()
         avatar = self._find_first_locator(AVATAR_BUTTON_SELECTORS, timeout_ms=4_000)
         if avatar is None:
             return None
 
-        avatar.click()
-        self._page.wait_for_timeout(1_200)
         try:
+            avatar.click(timeout=5_000)
+            self._page.wait_for_timeout(1_200)
             overlay_text = self._page.locator(".cdk-overlay-container").inner_text() or ""
             return self._parse_credits_text(overlay_text)
+        except Exception:
+            return None
         finally:
-            self._close_overlay()
+            self._dismiss_overlays()
 
     def _read_prompt_cost(self, gen_btn: Any) -> Optional[int]:
         """Lee el costo en créditos mostrado por Flow antes de ejecutar el prompt."""
@@ -706,6 +709,31 @@ class PlaywrightFlowSession:
 
         self._dismiss_overlays()
 
+    def _open_card_more_menu(self, media_loc: Any, card: Any) -> Any:
+        """Hace hover sobre la tarjeta y el medio y abre el menú `more_vert`."""
+        for target in (card, media_loc):
+            try:
+                target.hover(force=True, timeout=2_000)
+            except Exception:
+                pass
+        self._page.wait_for_timeout(400)
+        more_btn = card.locator(
+            "button:has-text('more_vert'), "
+            "button[aria-label*='Más opciones' i], "
+            "button[aria-label*='More options' i]"
+        ).first
+        if more_btn.count() == 0:
+            return None
+        try:
+            more_btn.click(timeout=2_500)
+        except Exception:
+            try:
+                more_btn.click(force=True, timeout=2_500)
+            except Exception:
+                return None
+        self._page.wait_for_timeout(500)
+        return more_btn
+
     def _try_download_image_card(self, media_url: str, output_path: Path) -> bool:
         """Descarga la imagen en resolución completa desde el menú de la tarjeta específica."""
         try:
@@ -713,16 +741,18 @@ class PlaywrightFlowSession:
             if img_loc.count() == 0:
                 return False
             img_loc.scroll_into_view_if_needed()
-            self._page.wait_for_timeout(300)
+            try:
+                img_loc.hover(force=True, timeout=2_000)
+            except Exception:
+                pass
+            self._page.wait_for_timeout(400)
 
-            card = img_loc.locator("xpath=ancestor::*[.//button[contains(.,'more_vert')]][1]")
+            card = img_loc.locator(
+                "xpath=ancestor::flow-grid-tile-container[1] | ancestor::*[.//button[contains(.,'more_vert') or contains(@aria-label,'opciones') or contains(@aria-label,'options')]][1]"
+            ).first
             if card.count() > 0:
-                card.hover()
-                self._page.wait_for_timeout(400)
-                more_btn = card.locator("button:has-text('more_vert')").first
-                if more_btn.is_visible(timeout=2_000):
-                    more_btn.click()
-                    self._page.wait_for_timeout(500)
+                more_btn = self._open_card_more_menu(img_loc, card)
+                if more_btn is not None:
                     dl_item = self._find_first_locator(
                         (
                             ".cdk-overlay-container button:has-text('Descargar')",
@@ -810,7 +840,7 @@ class PlaywrightFlowSession:
                     self._page.wait_for_timeout(500)
                 return output_path.exists() and output_path.stat().st_size > 0
         except Exception:
-            self._close_overlay()
+            self._dismiss_overlays()
             try:
                 back_btn = self._page.locator("button:has-text('arrow_back')").first
                 if back_btn.is_visible(timeout=1_000):
@@ -823,8 +853,11 @@ class PlaywrightFlowSession:
     def _try_download_video_card(
         self, video_url: str, output_path: Path, resolution: str
     ) -> bool:
-        """Descarga el video en resolución mejorada (1080p/4K) desde el menú de la tarjeta."""
-        if resolution == "720p":
+        """Descarga el video en 1080p/4K (Pro/Ultra) o 720p directo en cuentas alternas."""
+        effective_res = resolution
+        if self.account.plan.value not in ("pro", "ultra"):
+            effective_res = "720p"
+        if effective_res == "720p":
             tiers = (
                 (
                     (
@@ -865,19 +898,21 @@ class PlaywrightFlowSession:
             if vid_loc.count() == 0:
                 return False
             vid_loc.scroll_into_view_if_needed()
-            self._page.wait_for_timeout(300)
-            card = vid_loc.locator("xpath=ancestor::*[.//button[contains(.,'more_vert')]][1]")
+            try:
+                vid_loc.hover(force=True, timeout=2_000)
+            except Exception:
+                pass
+            self._page.wait_for_timeout(400)
+            card = vid_loc.locator(
+                "xpath=ancestor::flow-grid-tile-container[1] | ancestor::*[.//button[contains(.,'more_vert') or contains(@aria-label,'opciones') or contains(@aria-label,'options')]][1]"
+            ).first
             if card.count() == 0:
                 return False
             for tier_selectors, tier_timeout in tiers:
                 try:
-                    card.hover()
-                    self._page.wait_for_timeout(400)
-                    more_btn = card.locator("button:has-text('more_vert')").first
-                    if not more_btn.is_visible(timeout=2_000):
+                    more_btn = self._open_card_more_menu(vid_loc, card)
+                    if more_btn is None:
                         continue
-                    more_btn.click()
-                    self._page.wait_for_timeout(500)
                     dl_item = self._find_first_locator(
                         (
                             ".cdk-overlay-container button:has-text('Descargar')",
@@ -1230,7 +1265,12 @@ class PlaywrightFlowSession:
         self._dismiss_overlays()
 
     def _click_agent_confirm_button(self, timeout_seconds: float = 60.0) -> bool:
-        """Espera el plan/cálculo de créditos del Agente y pulsa 'Aprobar siempre en el proyecto' (Opción B)."""
+        """Espera el plan del Agente, cambia a Nano Banana 2.1 si hay límite y pulsa Opción B."""
+        switch_selectors = (
+            "button:has-text('Switch to'):has-text('Nano Banana 2.1')",
+            "button:has-text('Cambiar a'):has-text('Nano Banana 2.1')",
+            "button:has-text('Nano Banana 2.1')",
+        )
         confirm_selectors = (
             "button:has-text('Aprobar siempre en el proyecto')",
             "button:has-text('Always approve in project')",
@@ -1249,9 +1289,22 @@ class PlaywrightFlowSession:
             "button:has-text('Continue')",
             "button:has-text('Confirm')",
         )
+        switched_model = False
         deadline = time.monotonic() + timeout_seconds
         while time.monotonic() < deadline:
             self._check_page_errors()
+            if not switched_model:
+                for sel in switch_selectors:
+                    sw = self._page.locator(sel).last
+                    try:
+                        if sw.is_visible(timeout=300) and sw.is_enabled():
+                            sw.click(timeout=3_000)
+                            switched_model = True
+                            self._page.wait_for_timeout(1_500)
+                            deadline = min(deadline, time.monotonic() + 8.0)
+                            break
+                    except Exception:
+                        continue
             for sel in confirm_selectors:
                 loc = self._page.locator(sel).last
                 try:
@@ -1262,7 +1315,7 @@ class PlaywrightFlowSession:
                 except Exception:
                     continue
             self._page.wait_for_timeout(1_500)
-        return False
+        return switched_model
 
     @staticmethod
     def _candidate_asset_names(asset_name: str, media_kind: str) -> List[str]:
@@ -1288,17 +1341,53 @@ class PlaywrightFlowSession:
                 """({names, kind, seen}) => {
                     const targets = (names || []).map(n => n.trim().toLowerCase()).filter(Boolean);
                     const seenSet = new Set(seen || []);
+                    const stripExt = s => s.trim().toLowerCase().replace(/\\.(png|jpg|jpeg|webp|mp4)$/i, '');
+
+                    // 1. Prioridad máxima: <flow-grid-tile-container aria-label="NAME">
+                    const tiles = Array.from(document.querySelectorAll('flow-grid-tile-container[aria-label]'));
+                    for (let p = 0; p < targets.length; p++) {
+                        const target = targets[p];
+                        for (const tile of tiles) {
+                            const label = stripExt(tile.getAttribute('aria-label') || '');
+                            if (label !== target) continue;
+                            const tc = (tile.textContent || '').toLowerCase();
+                            const isVidTile = !!tile.querySelector('flow-video-tile, video') || tc.includes('play_circle') || tc.includes('videocam');
+                            if (kind === 'video') {
+                                if (!isVidTile) continue;
+                                const vid = tile.querySelector('video[src], video source[src]');
+                                const vsrc = vid ? vid.getAttribute('src') : null;
+                                if (vsrc && !seenSet.has(vsrc)) return vsrc;
+                                const img = tile.querySelector('img[src]');
+                                const isrc = img ? img.getAttribute('src') : null;
+                                if (isrc && !seenSet.has(isrc)) return isrc;
+                            } else {
+                                if (isVidTile) continue;
+                                const img = tile.querySelector('img[src]');
+                                if (img && img.getAttribute('src') && img.complete && img.naturalWidth >= 256 && !seenSet.has(img.getAttribute('src'))) {
+                                    return img.getAttribute('src');
+                                }
+                            }
+                        }
+                    }
+                    if (tiles.length > 0) return null;
+
+                    // 2. Respaldo genérico solo si no hay flow-grid-tile-container
                     const nodes = Array.from(document.querySelectorAll('div, li, article'));
                     const matches = [];
                     for (const el of nodes) {
                         if (el.closest('.cdk-overlay-container')) continue;
-                        const rawText = (el.innerText || '').trim();
-                        if (!rawText || rawText.length > 350) continue;
+                        const rawText = (el.innerText || el.textContent || '').trim();
+                        if (!rawText || rawText.length > 600) continue;
                         const lines = rawText
                             .split(/\\r?\\n/)
                             .map(l => l.trim().toLowerCase().replace(/\\.(png|jpg|jpeg|webp|mp4)$/i, ''))
                             .filter(Boolean);
-                        const matchedIdx = targets.findIndex(t => lines.includes(t));
+                        const matchedIdx = targets.findIndex(t => {
+                            if (lines.includes(t)) return true;
+                            const esc = t.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
+                            const re = new RegExp('(^|[^a-z0-9_])' + esc + '([^a-z0-9_]|$)', 'i');
+                            return lines.some(l => re.test(l));
+                        });
                         if (matchedIdx === -1) continue;
 
                         if (kind === 'video') {
@@ -1407,6 +1496,32 @@ class PlaywrightFlowSession:
             return self._try_download_video_card(media_url, output_path, video_resolution)
         return False
 
+    def _click_agent_followup_if_present(self) -> None:
+        """Responde preguntas intermedias del Agente (ej. usar imagen subida como @ref o cambiar a Nano Banana 2.1)."""
+        followup_selectors = (
+            "button:has-text('Switch to'):has-text('Nano Banana 2.1')",
+            "button:has-text('Cambiar a'):has-text('Nano Banana 2.1')",
+            "button:has-text('Aprobar siempre en el proyecto')",
+            "button:has-text('Always approve in project')",
+            "button:has-text('Yes, use')",
+            "button:has-text('Sí, usar')",
+            "button:has-text('Use uploaded')",
+            "button:has-text('Usar imagen subida')",
+            "button:has-text('Use it as')",
+            "button:has-text('Usarla como')",
+            "button:has-text('Generate '):has-text('without')",
+            "button:has-text('Generar '):has-text('sin')",
+        )
+        for sel in followup_selectors:
+            loc = self._page.locator(sel).last
+            try:
+                if loc.is_visible(timeout=200) and loc.is_enabled():
+                    loc.click(timeout=3_000)
+                    self._page.wait_for_timeout(800)
+                    return
+            except Exception:
+                continue
+
     def run_agent_batch(self, request: AgentBatchRequest) -> AgentBatchResult:
         """Ejecuta un lote de generación (hasta 24 prompts) usando el Agente de Flow."""
         self._ensure_flow_ready(
@@ -1428,7 +1543,9 @@ class PlaywrightFlowSession:
         self._dismiss_overlays()
         self._ensure_flow_agent_on()
 
-        baseline_srcs = set(self._collect_agent_gallery_srcs(request.media_kind))
+        baseline_srcs = set(self._collect_agent_gallery_srcs("image")) | set(
+            self._collect_agent_gallery_srcs("video")
+        )
         credits_before = self.sync_credits()
 
         prompt_box = self._find_first_locator(PROMPT_INPUT_SELECTORS)
@@ -1491,6 +1608,7 @@ class PlaywrightFlowSession:
             _harvest_ready()
             if not pending:
                 break
+            self._click_agent_followup_if_present()
             self._page.wait_for_timeout(int(self._poll_interval * 1_000))
 
         # Nunca emparejar por posición arbitraria (evita cruzar S_01_start con S_02_start).

@@ -104,7 +104,6 @@ class Gate1References:
             "other": "visual",
         }
 
-        first_batch = True
         for kind, group in group_reference_items(pending_items):
             for chunk in chunk_agent_items(group):
                 batch_prompt = build_agent_batch_prompt(
@@ -122,9 +121,8 @@ class Gate1References:
                     aspect_ratio=ctx.ref_aspect_ratio,
                     model_name="Nano Banana 3",
                     flow_project_name=paths.project_name,
-                    create_new_project=first_batch,
+                    create_new_project=False,
                 )
-                first_batch = False
 
                 def _op(session, _acc, _chunk=chunk, _req=batch_req):
                     if hasattr(session, "run_agent_batch"):

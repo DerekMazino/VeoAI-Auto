@@ -171,7 +171,7 @@ def test_gates_1_to_3_flow_agent_and_partial_failover(tmp_path: Path) -> None:
         ["LOC_01"],
     ]
     assert all(req.flow_project_name == "SH-080" for _, req in recorded_batches[:3])
-    assert [req.create_new_project for _, req in recorded_batches[:3]] == [True, False, False]
+    assert all(req.create_new_project is False for _, req in recorded_batches[:3])
     assert all(req.model_name == "Nano Banana 3" for _, req in recorded_batches[:3])
     assert all(acc == "acc1" for acc, _ in recorded_batches[:3])
 

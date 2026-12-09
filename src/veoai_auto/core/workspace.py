@@ -167,9 +167,10 @@ class WorkspacePaths:
         else:
             base_dirs = (self.props_dir, self.input_root / "props")
         for directory in base_dirs:
-            candidate = directory / f"{ref_id}.png"
-            if candidate.exists() and candidate.is_file() and candidate.stat().st_size > 0:
-                return candidate.resolve()
+            for ext in (".png", ".jpg", ".jpeg", ".webp"):
+                candidate = directory / f"{ref_id}{ext}"
+                if candidate.exists() and candidate.is_file() and candidate.stat().st_size > 0:
+                    return candidate.resolve()
         return None
 
     def resolve_local_asset(self, asset_name: str) -> Optional[Path]:
@@ -183,9 +184,10 @@ class WorkspacePaths:
             self.video_dir,
             self.input_root / "video",
         ):
-            candidate = directory / f"{asset_name}.png"
-            if candidate.exists() and candidate.is_file() and candidate.stat().st_size > 0:
-                return candidate.resolve()
+            for ext in (".png", ".jpg", ".jpeg", ".webp"):
+                candidate = directory / f"{asset_name}{ext}"
+                if candidate.exists() and candidate.is_file() and candidate.stat().st_size > 0:
+                    return candidate.resolve()
         return None
 
     def is_long_form_project(self) -> bool:
