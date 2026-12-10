@@ -86,41 +86,89 @@ class PlaywrightFlowSession:
         if not title or "/project/" not in self._page.url:
             return
         try:
+            self._accept_upload_rights_modal()
             self._dismiss_overlays()
+            self._page.wait_for_timeout(500)
+
+            title_input_selectors = (
+                "input[aria-label*='Texto editable' i]",
+                "input[aria-label*='Editable text' i]",
+                "input[aria-label*='Nombre del proyecto' i]",
+                "input[aria-label*='Project name' i]",
+                "input[aria-label*='Project title' i]",
+                "header input[type='text']",
+                "nav input[type='text']",
+                "input[type='text']:focus",
+            )
+
+            def _fill_title_input() -> bool:
+                inp = self._find_first_locator(title_input_selectors, timeout_ms=2_500)
+                if inp is None:
+                    return False
+                inp.click(timeout=2_000)
+                inp.fill(title)
+                self._page.keyboard.press("Enter")
+                self._page.wait_for_timeout(600)
+                return True
+
+            # Intento 1: menú de opciones del proyecto ("Más opciones del proyecto" / "More project options")
             more_btn = self._find_first_locator(
                 (
                     "button[aria-label*='Más opciones del proyecto' i]",
                     "button[aria-label*='More project options' i]",
+                    "button[aria-label*='Project options' i]",
+                    "button[aria-label*='Opciones del proyecto' i]",
                 ),
                 timeout_ms=3_000,
             )
-            if more_btn is None:
-                return
-            more_btn.click(timeout=3_000)
-            self._page.wait_for_timeout(400)
-            ren_item = self._find_first_locator(
-                (
-                    ".cdk-overlay-container [role='menuitem']:has-text('Cambiar nombre')",
-                    ".cdk-overlay-container [role='menuitem']:has-text('Rename')",
-                ),
-                timeout_ms=2_500,
-            )
-            if ren_item is None:
+            if more_btn is not None:
+                more_btn.click(timeout=3_000)
+                self._page.wait_for_timeout(400)
+                ren_item = self._find_first_locator(
+                    (
+                        ".cdk-overlay-container [role='menuitem']:has-text('Cambiar nombre')",
+                        ".cdk-overlay-container [role='menuitem']:has-text('Rename')",
+                        ".cdk-overlay-container button:has-text('Cambiar nombre')",
+                        ".cdk-overlay-container button:has-text('Rename')",
+                    ),
+                    timeout_ms=2_500,
+                )
+                if ren_item is not None:
+                    ren_item.click(timeout=3_000)
+                    self._page.wait_for_timeout(400)
+                    if _fill_title_input():
+                        return
                 self._dismiss_overlays()
-                return
-            ren_item.click(timeout=3_000)
-            self._page.wait_for_timeout(400)
-            title_input = self._find_first_locator(
+
+            # Intento 2: clic directo en botón/título editable del header en la UI actual de Flow
+            direct_title = self._find_first_locator(
                 (
-                    "input[aria-label*='Texto editable' i]",
-                    "input[aria-label*='Editable text' i]",
+                    "button[aria-label*='Cambiar nombre' i]",
+                    "button[aria-label*='Rename' i]",
+                    "button[aria-label*='Edit project' i]",
+                    "button[aria-label*='Editar proyecto' i]",
+                    "header [contenteditable='true']",
+                    "header button:has-text('Untitled')",
+                    "header button:has-text('Sin título')",
+                    "header span:has-text('Untitled')",
+                    "header span:has-text('Sin título')",
                 ),
-                timeout_ms=2_500,
+                timeout_ms=2_000,
             )
-            if title_input is not None:
-                title_input.fill(title)
-                self._page.keyboard.press("Enter")
-                self._page.wait_for_timeout(500)
+            if direct_title is not None:
+                direct_title.click(timeout=2_500)
+                self._page.wait_for_timeout(400)
+                if _fill_title_input():
+                    return
+                # Si el propio elemento es contenteditable
+                try:
+                    self._page.keyboard.press("Meta+A")
+                    self._page.keyboard.type(title)
+                    self._page.keyboard.press("Enter")
+                    self._page.wait_for_timeout(500)
+                    return
+                except Exception:
+                    pass
         except Exception:
             self._dismiss_overlays()
 
@@ -1203,59 +1251,66 @@ class PlaywrightFlowSession:
         if self._find_media_url_by_asset_name(asset_stem, "image", set()) is not None:
             self._known_project_assets.add(asset_stem)
             return
-        self._dismiss_overlays()
-        add_btn = self._find_first_locator(
-            (
-                "button.add-menu-trigger",
-                "button[aria-label*='ingredientes' i]",
-                "button[aria-label*='ingredients' i]",
-            ),
-            timeout_ms=5_000,
-        )
-        if add_btn is None:
-            add_btns = [
-                b for b in self._page.locator("button:has-text('add')").all() if b.is_visible()
-            ]
-            if add_btns:
-                add_btn = add_btns[-1]
-        if add_btn is None:
-            return
-        add_btn.click(timeout=10_000, no_wait_after=True)
-        self._page.wait_for_timeout(600)
 
-        search_selectors = (
-            ".cdk-overlay-container input[aria-label*='Buscar' i]",
-            ".cdk-overlay-container input[placeholder*='Buscar' i]",
-            ".cdk-overlay-container input[aria-label*='Search' i]",
-            ".cdk-overlay-container input[placeholder*='Search' i]",
-        )
-        found_existing = False
-        sbox = self._find_first_locator(search_selectors, timeout_ms=2_000)
-        if sbox is not None:
-            sbox.fill(asset_stem)
+        for attempt in range(2):
+            self._dismiss_overlays()
+            add_btn = self._find_first_locator(
+                (
+                    "button.add-menu-trigger",
+                    "button[aria-label*='ingredientes' i]",
+                    "button[aria-label*='ingredients' i]",
+                ),
+                timeout_ms=5_000,
+            )
+            if add_btn is None:
+                add_btns = [
+                    b for b in self._page.locator("button:has-text('add')").all() if b.is_visible()
+                ]
+                if add_btns:
+                    add_btn = add_btns[-1]
+            if add_btn is None:
+                return
+            add_btn.click(timeout=10_000, no_wait_after=True)
             self._page.wait_for_timeout(600)
-            cand = self._page.locator(
-                f".cdk-overlay-container button:has-text('{asset_stem}')"
-            ).first
-            try:
-                if cand.is_visible(timeout=1_200):
-                    found_existing = True
-            except Exception:
-                pass
 
-        if not found_existing:
+            search_selectors = (
+                ".cdk-overlay-container input[aria-label*='Buscar' i]",
+                ".cdk-overlay-container input[placeholder*='Buscar' i]",
+                ".cdk-overlay-container input[aria-label*='Search' i]",
+                ".cdk-overlay-container input[placeholder*='Search' i]",
+            )
+            found_existing = False
+            sbox = self._find_first_locator(search_selectors, timeout_ms=2_000)
+            if sbox is not None:
+                sbox.fill(asset_stem)
+                self._page.wait_for_timeout(600)
+                cand = self._page.locator(
+                    f".cdk-overlay-container button:has-text('{asset_stem}')"
+                ).first
+                try:
+                    if cand.is_visible(timeout=1_200):
+                        found_existing = True
+                except Exception:
+                    pass
+
+            if found_existing:
+                self._known_project_assets.add(asset_stem)
+                self._dismiss_overlays()
+                return
+
             modal_upload_selectors = (
                 ".cdk-overlay-container button:has-text('Subir archivo multimedia')",
                 ".cdk-overlay-container button:has-text('Upload media')",
                 ".cdk-overlay-container button:has-text('upload')",
             ) + UPLOAD_MEDIA_SELECTORS
             upload_btn = self._find_first_locator(modal_upload_selectors, timeout_ms=4_000)
+            accepted_rights = False
             if upload_btn is not None:
                 with self._page.expect_file_chooser(timeout=15_000) as fc_info:
                     upload_btn.click(timeout=5_000)
                 fc_info.value.set_files([str(file_path.expanduser().resolve())])
-                self._page.wait_for_timeout(800)
-                self._accept_upload_rights_modal()
+                self._page.wait_for_timeout(1_000)
+                accepted_rights = self._accept_upload_rights_modal()
                 for _ in range(40):
                     overlay_text = (
                         self._page.locator(".cdk-overlay-container").inner_text() or ""
@@ -1263,6 +1318,22 @@ class PlaywrightFlowSession:
                     if "subiendo" not in overlay_text and "uploading" not in overlay_text:
                         break
                     self._page.wait_for_timeout(500)
+
+            self._dismiss_overlays()
+            # Verificar que el asset realmente quedó cargado en el proyecto (en cuentas nuevas,
+            # el modal de derechos puede descartar la primera subida).
+            confirmed = False
+            for _ in range(8):
+                if self._find_media_url_by_asset_name(asset_stem, "image", set()) is not None:
+                    confirmed = True
+                    break
+                self._page.wait_for_timeout(500)
+
+            if confirmed:
+                self._known_project_assets.add(asset_stem)
+                return
+            if attempt == 0 and (accepted_rights or upload_btn is not None):
+                continue
 
         self._known_project_assets.add(asset_stem)
         self._dismiss_overlays()
@@ -1606,6 +1677,8 @@ class PlaywrightFlowSession:
             except (FlowQuotaExhaustedError, FlowRateLimitError):
                 # Guardar cualquier asset ya completado antes de rotar de cuenta
                 _harvest_ready()
+                if not pending:
+                    break
                 raise
 
             _harvest_ready()
