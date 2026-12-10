@@ -30,6 +30,7 @@ Las cuentas y perfiles persistentes se almacenan fuera de tus proyectos multimed
 - **Planes de pago (`plus`, `pro`, `ultra`):** recargan su cuota mensual (`--monthly-allowance`) el día configurado (`--monthly-reset-day`).
 - **Cuenta principal reservada (`--reserved`):** los **videos largos** (`--project-type long` / `long_form`) se ejecutan **siempre** en la cuenta primaria (notificando si no tiene créditos suficientes). Los **Shorts** usan cuentas alternas y notifican al usuario para solicitar autorización (`--allow-primary` o confirmación interactiva) si ninguna alterna tiene saldo.
 - **Generación de imágenes (`0` créditos):** Compuertas 1 y 2 usan una sola cuenta y no rotan por saldo.
+- **Validación diaria de créditos:** Al iniciar `veoai run` (fuera de `--dry-run`), si hoy (fecha local) aún no se validaron los saldos, `VeoAI_Auto` consulta automáticamente en modo oculto (`headless`) los créditos reales de todas las cuentas no deshabilitadas, actualiza saldos/estados y muestra la tabla resumen (puede omitirse con `--skip-credit-check` o lanzarse en cualquier momento con `veoai accounts check-credits`).
 
 ```bash
 # Registrar cuenta principal Pro reservada para videos largos (1000 créditos el día 27)
@@ -43,6 +44,9 @@ veoai accounts add flow_alt1 --email respaldo@gmail.com --plan free --priority 2
 
 # Ver estado, plan, créditos y última sincronización
 veoai accounts list
+
+# Validar créditos reales de todas las cuentas bajo demanda (modo oculto por defecto; --if-needed solo corre si hoy no se ha ejecutado)
+veoai accounts check-credits
 
 # Sincronizar saldo real directamente desde el avatar en Google Flow
 veoai accounts sync --live

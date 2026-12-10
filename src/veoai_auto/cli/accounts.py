@@ -9,10 +9,11 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from veoai_auto.accounts.credit_sync import run_daily_credit_check
 from veoai_auto.accounts.history import load_credit_history, summarize_credit_history
 from veoai_auto.accounts.pool import AccountPoolManager
 from veoai_auto.core.config import DEFAULT_DAILY_ALLOWANCE
-from veoai_auto.core.models import AccountPlan, AccountStatus
+from veoai_auto.core.models import AccountPlan, AccountRecord, AccountStatus
 
 accounts_app = typer.Typer(
     name="accounts",
@@ -91,24 +92,18 @@ def add_account(
     )
 
 
-@accounts_app.command("list")
-def list_accounts(
-    json_output: bool = typer.Option(False, "--json", help="Salida en formato JSON."),
+def render_accounts_table(
+    target_console: Console,
+    accounts: list[AccountRecord],
+    manager: AccountPoolManager,
+    title: str = "Pool de Cuentas Google Flow",
 ) -> None:
-    """Lista las cuentas del pool aplicando el reset diario (00:00 UTC) si corresponde."""
-    manager = AccountPoolManager()
-    accounts = manager.list_accounts()
-
-    if json_output:
-        payload = [a.model_dump(mode="json") for a in accounts]
-        typer.echo(json.dumps(payload, indent=2))
-        return
-
+    """Imprime la tabla resumen del pool de cuentas y el total de créditos activos."""
     if not accounts:
-        console.print("[yellow]No hay cuentas registradas en el pool.[/yellow]")
+        target_console.print("[yellow]No hay cuentas registradas en el pool.[/yellow]")
         return
 
-    table = Table(title="Pool de Cuentas Google Flow")
+    table = Table(title=title)
     table.add_column("Alias", style="cyan", no_wrap=True)
     table.add_column("Email")
     table.add_column("Plan")
@@ -133,10 +128,26 @@ def list_accounts(
             str(acc.priority),
             synced_str,
         )
-    console.print(table)
-    console.print(
+    target_console.print(table)
+    target_console.print(
         f"Total créditos activos disponibles: [bold]{manager.total_available_credits()}[/bold]"
     )
+
+
+@accounts_app.command("list")
+def list_accounts(
+    json_output: bool = typer.Option(False, "--json", help="Salida en formato JSON."),
+) -> None:
+    """Lista las cuentas del pool aplicando el reset diario (00:00 UTC) si corresponde."""
+    manager = AccountPoolManager()
+    accounts = manager.list_accounts()
+
+    if json_output:
+        payload = [a.model_dump(mode="json") for a in accounts]
+        typer.echo(json.dumps(payload, indent=2))
+        return
+
+    render_accounts_table(console, accounts, manager)
 
 
 @accounts_app.command("config")
@@ -236,40 +247,40 @@ def sync_accounts(
     live: bool = typer.Option(
         False, "--live", help="Consulta el saldo real en Google Flow vía Playwright."
     ),
+    headed: bool = typer.Option(
+        False, "--headed", help="Muestra el navegador durante la consulta en vivo."
+    ),
     json_output: bool = typer.Option(False, "--json", help="Salida en formato JSON."),
 ) -> None:
-    """Aplica el ciclo diario (00:00 UTC) y opcionalmente sincroniza saldo real en Flow."""
+    """Aplica el ciclo diario y opcionalmente sincroniza el saldo real en Google Flow."""
     manager = AccountPoolManager()
-    accounts = manager.list_accounts()
-    if alias:
-        accounts = [a for a in accounts if a.account_id == alias]
 
-    if live and accounts:
-        from veoai_auto.flow.adapter import FlowAuthRequiredError
-        from veoai_auto.flow.playwright_flow import PlaywrightFlowAdapter
-
-        adapter = PlaywrightFlowAdapter(headless=True)
-        try:
-            for acc in accounts:
-                if acc.status == AccountStatus.DISABLED:
-                    continue
-                try:
-                    session = adapter.open_session(acc, headless=True)
-                    real_credits = session.sync_credits()
-                    if real_credits is not None:
-                        manager.record_consumption(
-                            acc.account_id, credits_used=0, synced_balance=real_credits
-                        )
-                except FlowAuthRequiredError:
-                    manager.mark_needs_auth(acc.account_id)
-                finally:
-                    adapter.close_all()
-        finally:
-            adapter.close_all()
-
+    if live:
+        progress_cb = None if json_output else (lambda msg: console.print(f"[dim]{msg}[/dim]"))
+        result = run_daily_credit_check(
+            manager,
+            force=True,
+            alias=alias,
+            headless=not headed,
+            on_progress=progress_cb,
+        )
         accounts = manager.list_accounts()
         if alias:
             accounts = [a for a in accounts if a.account_id == alias]
+        if json_output:
+            typer.echo(json.dumps(result.to_dict(), indent=2, ensure_ascii=False))
+            return
+        for outcome in result.outcomes:
+            if outcome.error:
+                console.print(f"[yellow]⚠ {outcome.account_id}:[/yellow] {outcome.error}")
+        render_accounts_table(
+            console, accounts, manager, title="Pool de Cuentas Google Flow (Sincronizado)"
+        )
+        return
+
+    accounts = manager.list_accounts()
+    if alias:
+        accounts = [a for a in accounts if a.account_id == alias]
 
     if json_output:
         typer.echo(json.dumps([a.model_dump(mode="json") for a in accounts], indent=2))
@@ -278,6 +289,59 @@ def sync_accounts(
         f"[green]Sincronización completada.[/green] "
         f"Cuentas evaluadas: {len(accounts)} | "
         f"Créditos activos totales: {manager.total_available_credits()}"
+    )
+
+
+@accounts_app.command("check-credits")
+def check_credits(
+    alias: Optional[str] = typer.Option(
+        None, "--alias", "-a", help="Validar solo una cuenta específica."
+    ),
+    force: bool = typer.Option(
+        True,
+        "--force/--if-needed",
+        help="Ejecuta siempre (--force, por defecto) o solo si hoy aún no se ha validado (--if-needed).",
+    ),
+    headed: bool = typer.Option(
+        False, "--headed", help="Muestra la ventana del navegador durante la consulta."
+    ),
+    json_output: bool = typer.Option(False, "--json", help="Salida en formato JSON."),
+) -> None:
+    """Valida en vivo los créditos reales de las cuentas del pool en Google Flow."""
+    manager = AccountPoolManager()
+    progress_cb = None if json_output else (lambda msg: console.print(f"[dim]{msg}[/dim]"))
+    result = run_daily_credit_check(
+        manager,
+        force=force,
+        alias=alias,
+        headless=not headed,
+        on_progress=progress_cb,
+    )
+
+    if json_output:
+        typer.echo(json.dumps(result.to_dict(), indent=2, ensure_ascii=False))
+        return
+
+    if not result.executed:
+        console.print(
+            f"[cyan]La validación diaria de créditos ya se ejecutó hoy ({result.check_date}).[/cyan] "
+            "Usa --force para volver a consultarla."
+        )
+        render_accounts_table(console, manager.list_accounts(), manager)
+        return
+
+    for outcome in result.outcomes:
+        if outcome.error:
+            console.print(f"[yellow]⚠ {outcome.account_id}:[/yellow] {outcome.error}")
+
+    accounts = manager.list_accounts()
+    if alias:
+        accounts = [a for a in accounts if a.account_id == alias]
+    render_accounts_table(
+        console,
+        accounts,
+        manager,
+        title=f"Validación de Créditos Google Flow ({result.check_date})",
     )
 
 

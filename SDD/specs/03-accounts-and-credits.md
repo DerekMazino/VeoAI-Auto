@@ -30,6 +30,10 @@ El CLI debe mantener un registro persistente local (ej. `~/.veoai/accounts_pool.
 - `cooldown_until`: Timestamp hasta el cual la cuenta está en pausa (ej. tras HTTP 429).
 - `priority`: Entero para ordenar preferencia de uso (opcional).
 
+A nivel raíz del pool (`AccountsPool`):
+- `last_daily_credit_check_date`: Fecha local (`YYYY-MM-DD`) de la última validación diaria automática/manual de créditos completada sobre el pool.
+- `last_daily_credit_check_at`: Timestamp ISO-8601 UTC de dicha validación.
+
 ---
 
 ## 3. Requerimientos Funcionales (`RF-ACC`)
@@ -40,6 +44,12 @@ El subcomando `accounts` debe permitir:
 - `accounts list`: Mostrar tabla con alias, estado, créditos restantes, último reset y último uso.
 - `accounts remove` / `accounts disable` / `accounts enable`: Gestionar disponibilidad de cuentas.
 - `accounts sync`: Consultar el saldo real en Google Flow para una o todas las cuentas activas y actualizar `credits_remaining`.
+- `accounts check-credits`: Valida en vivo (modo `headless` por defecto, `--headed` opcional) los créditos reales de todas las cuentas no deshabilitadas, actualiza `credits_remaining`/`status`/`last_synced_at` y muestra la tabla resumen. Se ejecuta siempre bajo demanda (`--force` por defecto) o solo si hoy no se ha validado (`--if-needed`).
+
+### [RF-ACC-07] Validación Diaria Automática de Créditos
+- Al iniciar `veoai run` (fuera de `--dry-run` y salvo `--skip-credit-check`), el CLI verifica si `last_daily_credit_check_date` coincide con la fecha calendario local actual.
+- Si hoy aún no se ha ejecutado, recorre automáticamente todas las cuentas del pool que no estén `DISABLED` en modo oculto (`headless=True`), consulta el saldo real en Google Flow, actualiza créditos/estados (`ACTIVE`, `EXHAUSTED`, `NEEDS_AUTH`) sin alterar `last_used_at` ni el ciclo móvil de 24h, registra la fecha local en `accounts_pool.json` y muestra la tabla resumen.
+- Si ya se ejecutó hoy, no vuelve a abrir sesiones automáticamente hasta el día siguiente (salvo que el usuario invoque explícitamente `veoai accounts check-credits` o `veoai accounts sync --live`).
 
 ### [RF-ACC-02] Ciclos de Recarga (24h Móvil y Mensual por Día de Facturación)
 - **Créditos diarios gratuitos (50/día en cualquier plan):** Se recargan **24 horas después de la primera generación del día** (`first_used_in_cycle_at + 24h`), nunca reduciendo un saldo mensual superior en cuentas de pago.

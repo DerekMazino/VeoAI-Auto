@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import calendar
 import shutil
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, List, Optional
 
@@ -382,6 +382,56 @@ class AccountPoolManager:
             acc.cooldown_until = current + timedelta(seconds=seconds)
             self.store.save(pool)
             return acc
+
+    def update_synced_balance(
+        self,
+        account_id: str,
+        synced_balance: int,
+        now: Optional[datetime] = None,
+    ) -> AccountRecord:
+        """Actualiza el saldo real leído de Flow sin alterar last_used_at ni el ciclo 24h."""
+        current = _as_utc(now or datetime.now(timezone.utc))
+        with self.store.lock():
+            pool = self.store.load()
+            acc = self._find_account(pool, account_id)
+            acc.credits_remaining = max(0, synced_balance)
+            acc.last_synced_at = current
+            if acc.status != AccountStatus.DISABLED:
+                if acc.credits_remaining == 0:
+                    acc.status = AccountStatus.EXHAUSTED
+                elif acc.status in (
+                    AccountStatus.EXHAUSTED,
+                    AccountStatus.NEEDS_AUTH,
+                    AccountStatus.COOLDOWN,
+                ):
+                    acc.status = AccountStatus.ACTIVE
+                    acc.cooldown_until = None
+            self.store.save(pool)
+            return acc
+
+    def needs_daily_credit_check(self, today_local: Optional[date] = None) -> bool:
+        """Retorna True si hoy (fecha local) aún no se ha ejecutado la validación diaria."""
+        target_date = (today_local or datetime.now().astimezone().date()).isoformat()
+        with self.store.lock():
+            pool = self.store.load()
+        checkable = [a for a in pool.accounts if a.status != AccountStatus.DISABLED]
+        if not checkable:
+            return False
+        return pool.last_daily_credit_check_date != target_date
+
+    def mark_daily_credit_check_completed(
+        self,
+        today_local: Optional[date] = None,
+        now: Optional[datetime] = None,
+    ) -> None:
+        """Registra que la validación diaria de créditos ya se ejecutó hoy."""
+        target_date = (today_local or datetime.now().astimezone().date()).isoformat()
+        current = _as_utc(now or datetime.now(timezone.utc))
+        with self.store.lock():
+            pool = self.store.load()
+            pool.last_daily_credit_check_date = target_date
+            pool.last_daily_credit_check_at = current
+            self.store.save(pool)
 
     def mark_needs_auth(self, account_id: str) -> AccountRecord:
         """Marca una cuenta como pendiente de reautenticación manual."""

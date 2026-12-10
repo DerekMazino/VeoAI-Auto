@@ -62,6 +62,8 @@ class AccountsPool(BaseModel):
     daily_allowance: int = 50
     strategy: SelectionStrategy = SelectionStrategy.DRAIN_FIRST
     round_robin_index: int = 0
+    last_daily_credit_check_date: Optional[str] = None
+    last_daily_credit_check_at: Optional[datetime] = None
     accounts: List[AccountRecord] = Field(default_factory=list)
 
 

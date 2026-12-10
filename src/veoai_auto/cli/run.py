@@ -11,8 +11,10 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from veoai_auto.accounts.credit_sync import run_daily_credit_check
 from veoai_auto.accounts.failover import FlowFailoverExecutor
 from veoai_auto.accounts.pool import AccountPoolManager
+from veoai_auto.cli.accounts import render_accounts_table
 from veoai_auto.core.models import AccountRecord
 from veoai_auto.core.workspace import WorkspacePaths
 from veoai_auto.flow.adapter import AspectRatio, VideoMode, VideoResolution
@@ -108,6 +110,11 @@ def run_command(
         "--clip-audio/--no-clip-audio",
         help="Conserva y mezcla el sonido nativo de los clips .mp4 de Google Flow (por defecto: sí).",
     ),
+    skip_credit_check: bool = typer.Option(
+        False,
+        "--skip-credit-check",
+        help="Omite la validación diaria automática de créditos en Google Flow.",
+    ),
     json_output: bool = typer.Option(False, "--json", help="Salida en formato JSON."),
 ) -> None:
     """Ejecuta el pipeline multimedia por compuertas sobre un directorio agnóstico."""
@@ -190,6 +197,31 @@ def run_command(
         )
         return
 
+    pool_manager = AccountPoolManager()
+    if not skip_credit_check and pool_manager.needs_daily_credit_check():
+        if not json_output:
+            console.print(
+                "[cyan]Validación diaria de créditos:[/cyan] "
+                "consultando saldo real de las cuentas en Google Flow (modo oculto)..."
+            )
+        progress_cb = None if json_output else (lambda msg: console.print(f"[dim]{msg}[/dim]"))
+        check_result = run_daily_credit_check(
+            pool_manager,
+            force=False,
+            headless=True,
+            on_progress=progress_cb,
+        )
+        if check_result.executed and not json_output:
+            for outcome in check_result.outcomes:
+                if outcome.error:
+                    console.print(f"[yellow]⚠ {outcome.account_id}:[/yellow] {outcome.error}")
+            render_accounts_table(
+                console,
+                pool_manager.list_accounts(),
+                pool_manager,
+                title=f"Validación Diaria de Créditos ({check_result.check_date})",
+            )
+
     use_reserved = allow_primary or is_long
 
     def _ask_primary(acc: AccountRecord) -> bool:
@@ -204,7 +236,7 @@ def run_command(
 
     adapter = PlaywrightFlowAdapter(headless=not headed, keep_projects=keep_flow_projects)
     executor = FlowFailoverExecutor(
-        pool_manager=AccountPoolManager(),
+        pool_manager=pool_manager,
         flow_adapter=adapter,
         headless=not headed,
         allow_reserved=use_reserved,
