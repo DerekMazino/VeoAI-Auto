@@ -103,6 +103,11 @@ def run_command(
         "--whisper-model",
         help="Modelo faster-whisper para subtítulos en Compuerta 5 (ej. small, medium).",
     ),
+    keep_clip_audio: bool = typer.Option(
+        True,
+        "--clip-audio/--no-clip-audio",
+        help="Conserva y mezcla el sonido nativo de los clips .mp4 de Google Flow (por defecto: sí).",
+    ),
     json_output: bool = typer.Option(False, "--json", help="Salida en formato JSON."),
 ) -> None:
     """Ejecuta el pipeline multimedia por compuertas sobre un directorio agnóstico."""
@@ -221,6 +226,7 @@ def run_command(
         is_long_form=is_long,
         burn_subs=burn_subs,
         whisper_model=whisper_model,
+        keep_clip_audio=keep_clip_audio,
     )
     try:
         results = orchestrator.run(paths, gate_numbers, ctx)

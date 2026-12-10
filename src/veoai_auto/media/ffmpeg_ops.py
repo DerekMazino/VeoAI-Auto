@@ -12,7 +12,11 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from veoai_auto.core.errors import ExternalToolError, ValidationError
 from veoai_auto.core.workspace import WorkspacePaths
-from veoai_auto.media.audio_engines import probe_duration_seconds, require_ffmpeg_tools
+from veoai_auto.media.audio_engines import (
+    has_audio_stream,
+    probe_duration_seconds,
+    require_ffmpeg_tools,
+)
 
 _SCENE_ID_RE = re.compile(r"((?:S|L)_\d+)", re.IGNORECASE)
 HAIRLINE_TRIM_PX = 4
@@ -463,12 +467,16 @@ def build_montage_command(
     landscape: bool = False,
     music_tracks: Optional[List[Path]] = None,
     burn_subs: Optional[bool] = None,
+    clip_audio_scenes: Optional[Set[str]] = None,
+    keep_clip_audio: bool = True,
 ) -> List[str]:
-    """Construye el comando `ffmpeg` completo con Ken Burns, subtítulos opcionales y ducking."""
+    """Construye el comando `ffmpeg` completo con Ken Burns, subtítulos opcionales, audio nativo y ducking."""
     effective_burn = (not landscape) if burn_subs is None else burn_subs
     cmd: List[str] = [ffmpeg_bin, "-y"]
     filter_parts: List[str] = []
     v_labels: List[str] = []
+    clip_audio_labels: List[str] = []
+    clip_audio_set = clip_audio_scenes or set()
     sfx_map = sfx_files or {}
     clip_durs = clip_durations or {}
     out_w, out_h = (1920, 1080) if landscape else (1080, 1920)
@@ -496,6 +504,18 @@ def build_montage_command(
                 f"crop={out_w}:{out_h},setpts={pts_factor:.4f}*PTS,fps=30,"
                 f"trim=duration={target_dur:.3f},setpts=PTS-STARTPTS[v{idx}]"
             )
+            if keep_clip_audio and asset.scene_id in clip_audio_set:
+                fade_d = min(0.3, target_dur / 4.0)
+                fade_out_st = max(0.0, target_dur - fade_d)
+                delay_ms = int(round(scene_start_times[asset.scene_id] * 1000))
+                filter_parts.append(
+                    f"[{input_idx}:a]aformat=channel_layouts=stereo,volume=0.30,"
+                    f"atrim=duration={target_dur:.4f},asetpts=PTS-STARTPTS,"
+                    f"afade=t=in:st=0:d={fade_d:.3f},"
+                    f"afade=t=out:st={fade_out_st:.3f}:d={fade_d:.3f},"
+                    f"adelay={delay_ms}|{delay_ms}[clipa{idx}]"
+                )
+                clip_audio_labels.append(f"[clipa{idx}]")
         else:
             cmd.extend(["-loop", "1", "-t", f"{target_dur:.3f}", "-i", str(asset.path)])
             frames = max(1, int(round(target_dur * 30)))
@@ -534,7 +554,7 @@ def build_montage_command(
     cmd.extend(["-i", str(voiceover_mp3)])
     input_idx += 1
 
-    audio_mix_inputs: List[str] = [f"[{voice_idx}:a]"]
+    audio_mix_inputs: List[str] = [f"[{voice_idx}:a]"] + clip_audio_labels
 
     # Música con sidechain ducking (1 pista Short o N pistas por acto Long-Form)
     valid_tracks = [
@@ -706,6 +726,7 @@ def render_master_video(
     subtitles_ass: Path,
     landscape: bool = False,
     burn_subs: Optional[bool] = None,
+    keep_clip_audio: bool = True,
 ) -> Path:
     """Ejecuta el montaje completo de Compuerta 5 con `ffmpeg` y normalización a -14 LUFS."""
     ffmpeg, _ = require_ffmpeg_tools()
@@ -724,6 +745,11 @@ def render_master_video(
     clip_durations = {
         a.scene_id: probe_duration_seconds(a.path) for a in assets if a.is_video
     }
+    clip_audio_scenes = (
+        {a.scene_id for a in assets if a.is_video and has_audio_stream(a.path)}
+        if keep_clip_audio
+        else set()
+    )
 
     act_tracks = sorted(paths.audio_dir.glob("music_act_*.mp3"))
     music_path = paths.audio_dir / "music_lyria.mp3"
@@ -750,6 +776,8 @@ def render_master_video(
         landscape=landscape,
         music_tracks=act_tracks,
         burn_subs=burn_subs,
+        clip_audio_scenes=clip_audio_scenes,
+        keep_clip_audio=keep_clip_audio,
     )
     try:
         subprocess.run(cmd, capture_output=True, check=True)

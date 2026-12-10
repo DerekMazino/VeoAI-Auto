@@ -28,6 +28,7 @@ from veoai_auto.media.audio_engines import (
     generate_sfx_elevenlabs,
     generate_tts_edge,
     generate_tts_elevenlabs,
+    has_audio_stream,
     iter_elevenlabs_keys,
     load_or_create_elevenlabs_pool,
     probe_duration_seconds,
@@ -170,6 +171,16 @@ class Gate4Audio:
             sfx_keys = iter_elevenlabs_keys(pool, required_chars=40, prefer_free_first=True)
             for cue in spec.sfx_cues:
                 sfx_out = paths.sfx_dir / f"{cue.scene_id}_sfx.mp3"
+                clip_mp4 = paths.video_dir / f"{cue.scene_id}.mp4"
+                if ctx.keep_clip_audio and has_audio_stream(clip_mp4):
+                    results.append(
+                        GateItemResult(
+                            item_id=f"{cue.scene_id}_sfx",
+                            status="SKIPPED",
+                            message="Escena ya cuenta con audio nativo en el clip .mp4 de Google Flow.",
+                        )
+                    )
+                    continue
                 if is_cached(sfx_out, force=ctx.force):
                     results.append(
                         GateItemResult(

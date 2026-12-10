@@ -59,7 +59,7 @@ Consolidación aprobada del flujo completo:
 - **Proceso (heredado de `Spec_2.md`):**
   - Normalización de texto hablado y control de presupuesto de caracteres (`MAX_CREDITS_PER_SHORT` configurable).
   - Locución por escena con pool de keys ElevenLabs / fallback `edge-tts` (con sanitización de etiquetas SSML `<break .../>`), midiendo duración exacta con `ffprobe` -> `scene_durations.json` y concatenando `voiceover_master.mp3`.
-  - SFX con caché local, librería compartida configurable (`--sfx-library-dir`) y cascada sobre todas las API keys disponibles de ElevenLabs.
+  - SFX con caché local, librería compartida configurable (`--sfx-library-dir`) y cascada sobre todas las API keys disponibles de ElevenLabs; si la escena ya cuenta con un `.mp4` de Google Flow que incluye pista de audio nativa (y no se desactivó con `--no-clip-audio`), se omite la generación en ElevenLabs.
   - Música instrumental generada mediante **Google Flow Music (`https://www.flowmusic.app/`)** con Playwright (eliminando por completo la dependencia de Vertex AI), convertida a MP3 320 kbps (`libmp3lame`) para uniformidad de formato (`music_lyria.mp3` por compatibilidad de montaje).
 - **Salidas:** `voiceover_master.mp3`, `scene_durations.json`, `sfx/<S_ID>_sfx.mp3`, `music_lyria.mp3`.
 
@@ -73,7 +73,7 @@ Consolidación aprobada del flujo completo:
     - En **Videos Largos (`16:9`)**: genera **`subtitles.srt`** (para YouTube Studio) + `subtitles.ass` (`DocDefault`, frases limpias) y exporta `_Master.mp4` **limpio sin subtítulos quemados por defecto**.
   - Sincronizar duración de cada escena: recorte de `4 px` (`HAIRLINE_TRIM_PX = 4`) + `setpts` en clips `.mp4` de Veo, y **4 movimientos Ken Burns 2.5D** (zoom in/out + pan izq/der) con interpolación continua sobre toda la duración (`on/(frames-1)`) y `trim=duration=<target_dur>` tras `zoompan` en escenas `.png`.
   - Soportar `--montage-step all|subtitles|render` para permitir re-renderizar únicamente `_Master.mp4` (`--montage-step render --force`) sin regenerar subtítulos ya transcritos.
-  - Mezclar voz + música (con sidechain ducking) + SFX con `adelay`.
+  - Mezclar voz + sonido nativo de clips `.mp4` de Google Flow (`volume=0.30`, `afade` de `0.3s` entrada/salida, `adelay` por escena; activo por defecto, desactivable con `--no-clip-audio`) + música (con sidechain ducking) + SFX externos con `adelay`.
   - Renderizar `<ID>_Master.mp4` (`libx264` + `aac`) y aplicar normalización de sonoridad EBU R128 en 2 pasadas (`-c:v copy`, `-14.00 LUFS / -1.50 dBTP`).
 - **Salidas:** `<output-dir>/output/<PROYECTO>_Master.mp4`, `subtitles.ass` y `subtitles.srt` (en Videos Largos).
 

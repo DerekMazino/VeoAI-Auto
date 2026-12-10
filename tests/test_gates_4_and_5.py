@@ -276,3 +276,38 @@ def test_spelling_shield_srt_and_clean_long_form_montage(tmp_path: Path) -> None
     )
     assert "ass=" in " ".join(cmd_burn)
 
+    # Mezcla de audio nativo de clips .mp4 (volume=0.30, afade y adelay) vs --no-clip-audio
+    cmd_clip_audio = build_montage_command(
+        ffmpeg_bin="ffmpeg",
+        assets=[VisualAsset("L_01", clip, True)],
+        durations={"L_01": 4.0},
+        voiceover_mp3=voice,
+        subtitles_ass=ass,
+        output_master=proj / "output" / "EP-002_Master.mp4",
+        total_voice_duration=4.0,
+        clip_durations={"L_01": 5.0},
+        landscape=True,
+        clip_audio_scenes={"L_01"},
+        keep_clip_audio=True,
+    )
+    joined_clip_audio = " ".join(cmd_clip_audio)
+    assert "[0:a]aformat=channel_layouts=stereo,volume=0.30" in joined_clip_audio
+    assert "afade=t=in:st=0:d=0.300" in joined_clip_audio
+    assert "[clipa0]" in joined_clip_audio
+    assert "amix=inputs=2" in joined_clip_audio
+
+    cmd_no_clip_audio = build_montage_command(
+        ffmpeg_bin="ffmpeg",
+        assets=[VisualAsset("L_01", clip, True)],
+        durations={"L_01": 4.0},
+        voiceover_mp3=voice,
+        subtitles_ass=ass,
+        output_master=proj / "output" / "EP-002_Master.mp4",
+        total_voice_duration=4.0,
+        clip_durations={"L_01": 5.0},
+        landscape=True,
+        clip_audio_scenes={"L_01"},
+        keep_clip_audio=False,
+    )
+    assert "[clipa0]" not in " ".join(cmd_no_clip_audio)
+

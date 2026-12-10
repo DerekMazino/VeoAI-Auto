@@ -132,6 +132,8 @@ class Gate5Montage:
                     rkwargs["landscape"] = landscape
                 if "burn_subs" in rsig.parameters:
                     rkwargs["burn_subs"] = effective_burn
+                if "keep_clip_audio" in rsig.parameters:
+                    rkwargs["keep_clip_audio"] = ctx.keep_clip_audio
                 render_master_video(paths, master_out, subs_out, **rkwargs)
                 print(f"[Compuerta 5] ✓ {master_out.name} completado.", file=sys.stderr, flush=True)
                 results.append(

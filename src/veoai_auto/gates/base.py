@@ -90,6 +90,7 @@ class ExecutionContext:
     is_long_form: bool = False
     burn_subs: Optional[bool] = None
     whisper_model: str = "small"
+    keep_clip_audio: bool = True
 
     def should_run_scene(self, scene_id: str) -> bool:
         """Retorna True si la escena está incluida en `--scene` (o si no hay filtro)."""

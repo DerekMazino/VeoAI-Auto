@@ -111,6 +111,30 @@ def probe_duration_seconds(audio_path: Path) -> float:
     return float(res.stdout.strip())
 
 
+def has_audio_stream(media_path: Path) -> bool:
+    """Retorna True si el archivo multimedia (ej. `.mp4` de Flow) contiene pista de audio."""
+    if not media_path.exists() or media_path.stat().st_size == 0:
+        return False
+    try:
+        _, ffprobe = require_ffmpeg_tools()
+        cmd = [
+            ffprobe,
+            "-v",
+            "error",
+            "-select_streams",
+            "a",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "csv=p=0",
+            str(media_path),
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        return res.returncode == 0 and "audio" in (res.stdout or "").lower()
+    except Exception:
+        return False
+
+
 def resolve_elevenlabs_pool_path(
     pool_path: Optional[Path] = None,
     search_root: Optional[Path] = None,

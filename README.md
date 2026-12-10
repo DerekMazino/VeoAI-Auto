@@ -66,7 +66,7 @@ El CLI no asume rutas fijas: puedes apuntar a cualquier proyecto con `--work-dir
 | **2** | Keyframes de Escena (`Lista_Prompts_Keyframes*.txt` o `.md`, lotes ≤ 24 con `@referencias`) | Google Flow (**Agente de Flow** — Imagen 2K/1K) |
 | **3** | Animación de Video (`Lista_Prompts_Animaciones*.txt` o `.md`, failover parcial en cuentas alternas) | Google Flow (**Agente de Flow** — `Veo 3.1 - Lite`) |
 | **4** | Audio (Música Google Flow Music, SFX, Locución ElevenLabs / `edge-tts`) | Google Flow Music / ElevenLabs / `edge-tts` |
-| **5** | Subtítulos `.ass`/`.srt` con blindaje ortográfico, Montaje Final (`_Master.mp4`, limpio en largos) y normalización `-14 LUFS` | `faster-whisper` + `ffmpeg` |
+| **5** | Subtítulos `.ass`/`.srt` con blindaje ortográfico, Montaje Final (`_Master.mp4`, limpio en largos, conserva audio nativo de clips `--clip-audio/--no-clip-audio`) y normalización `-14 LUFS` | `faster-whisper` + `ffmpeg` |
 
 ### Modo Agente de Flow y Archivos de Entrada (`prompts/`)
 - **Un solo proyecto unificado por episodio (reutilización en C1, C2 y C3):** Compuertas 1, 2 y 3 detectan si `<PROYECTO>` ya existe en Flow y lo abren directamente (creándolo solo si aún no existe) para compartir todas las referencias `@CHAR_XX`, `@PROP_XX`, `@LOC_XX` y `@S_XX_start`/`@S_XX_end`.
