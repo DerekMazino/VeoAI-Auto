@@ -72,10 +72,19 @@ Consolidación aprobada del flujo completo:
     - En **Shorts (`9:16`)**: genera `subtitles.ass` (destaque amarillo palabra por palabra) y los quema en `_Master.mp4` por defecto.
     - En **Videos Largos (`16:9`)**: genera **`subtitles.srt`** (para YouTube Studio) + `subtitles.ass` (`DocDefault`, frases limpias) y exporta `_Master.mp4` **limpio sin subtítulos quemados por defecto**.
   - Sincronizar duración de cada escena: recorte de `4 px` (`HAIRLINE_TRIM_PX = 4`) + `setpts` en clips `.mp4` de Veo, y **4 movimientos Ken Burns 2.5D** (zoom in/out + pan izq/der) con interpolación continua sobre toda la duración (`on/(frames-1)`) y `trim=duration=<target_dur>` tras `zoompan` en escenas `.png`.
-  - Soportar `--montage-step all|subtitles|render` para permitir re-renderizar únicamente `_Master.mp4` (`--montage-step render --force`) sin regenerar subtítulos ya transcritos.
+  - Soportar `--montage-step all|subtitles|render|thumbnails` para permitir re-renderizar únicamente `_Master.mp4` (`--montage-step render --force`) o generar únicamente las portadas (`--montage-step thumbnails`) sin repetir pasos ya cacheados.
   - Mezclar voz + sonido nativo de clips `.mp4` de Google Flow (`volume=0.30`, `afade` de `0.3s` entrada/salida, `adelay` por escena; activo por defecto, desactivable con `--no-clip-audio`) + música (con sidechain ducking) + SFX externos con `adelay`.
   - Renderizar `<ID>_Master.mp4` (`libx264` + `aac`) y aplicar normalización de sonoridad EBU R128 en 2 pasadas (`-c:v copy`, `-14.00 LUFS / -1.50 dBTP`).
-- **Salidas:** `<output-dir>/output/<PROYECTO>_Master.mp4`, `subtitles.ass` y `subtitles.srt` (en Videos Largos).
+  - **Generación de Portadas / Miniaturas (también disponible como comando independiente `veoai thumbnail`):**
+    - Motor principal **HTML/CSS -> PNG vía Playwright** (tipografía condensada `Anton` / `Montserrat`, viñeta direccional, sello superior configurable, placa inclinada y flecha SVG opcional) con **fallback automático a Pillow (PIL)**.
+    - **Dos orígenes de imagen base (`--thumbnail-source keyframes|flow`, por defecto `keyframes`):**
+      1. `keyframes` (costo \$0): reutiliza los mejores keyframes existentes del episodio (`video/keyframes/`).
+      2. `flow` (`0` créditos de imagen): genera imágenes base nuevas en Google Flow a partir de los prompts de `prompts/thumbnail_16x9.md` (o `--bg-prompt` manual), guardándolas en `thumbnails/bg_*.png` con caché antes de componer el texto.
+    - **Variantes automáticas por formato:**
+      - **Episodios Largos (`16:9`, `1280x720`):** 3 variantes A/B/C (`thumbnails/thumb_A_16x9.png`, `thumb_B_16x9.png`, `thumb_C_16x9.png`) extrayendo textos y prompts desde `prompts/thumbnail_16x9.md` (o `publishing_long.md` / `state.json`).
+      - **Shorts (`9:16`, `1080x1920`):** 1 portada (`thumbnails/cover_9x16.png`) leyendo la escena sugerida y el texto overlay desde `publishing/metadata.md` (Sección 6) o `state.json`.
+    - **Identidad visual agnóstica:** sello superior (`--tag`), paleta (`--accent`, `--badge-style`), logo opcional (`--logo` o autodetección en carpeta de marca configurada) y defaults configurables vía `thumbnail_config.json` / `veoai_config.json` sin textos ni marca acoplados a un único canal.
+- **Salidas:** `<output-dir>/output/<PROYECTO>_Master.mp4`, `subtitles.ass`, `subtitles.srt` (en Videos Largos) y `<output-dir>/thumbnails/` (`cover_9x16.png` o `thumb_{A,B,C}_16x9.png`).
 
 ---
 

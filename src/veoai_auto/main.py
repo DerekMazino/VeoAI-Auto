@@ -17,6 +17,7 @@ from veoai_auto.cli.media import (
     video_command,
 )
 from veoai_auto.cli.run import run_command
+from veoai_auto.cli.thumbnails import thumbnail_command
 from veoai_auto.core.errors import VeoAIError
 
 app = typer.Typer(
@@ -33,6 +34,7 @@ app.command("image")(image_command)
 app.command("video")(video_command)
 app.command("music")(music_command)
 app.command("one-shot")(one_shot_command)
+app.command("thumbnail")(thumbnail_command)
 
 
 @app.command("version")

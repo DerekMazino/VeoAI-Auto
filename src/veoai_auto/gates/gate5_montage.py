@@ -16,6 +16,21 @@ from veoai_auto.gates.base import (
     is_cached,
 )
 from veoai_auto.media.ffmpeg_ops import render_master_video, transcribe_to_ass
+from veoai_auto.media.thumbnails import (
+    generate_project_thumbnails,
+    parse_long_thumbnail_variants,
+    parse_short_thumbnail_variant,
+)
+
+
+def _has_thumbnail_inputs(paths: WorkspacePaths, thumbnail_source: str) -> bool:
+    """Retorna True si existen keyframes locales o prompts para generar portadas."""
+    for d in (paths.keyframes_dir, paths.input_root / "video" / "keyframes", paths.video_dir):
+        if d.exists() and any(p.is_file() and p.stat().st_size > 0 for p in d.glob("*.png")):
+            return True
+    if thumbnail_source == "flow" and paths.thumbnail_prompts and paths.thumbnail_prompts.exists():
+        return True
+    return False
 
 
 class Gate5Montage:
@@ -62,6 +77,24 @@ class Gate5Montage:
                     ),
                 )
             )
+        if step == "thumbnails" or (
+            step == "all" and _has_thumbnail_inputs(paths, ctx.thumbnail_source)
+        ):
+            thumb_plans = (
+                parse_long_thumbnail_variants(paths)
+                if landscape
+                else [parse_short_thumbnail_variant(paths)]
+            )
+            for tp in thumb_plans:
+                items.append(
+                    PlannedItem(
+                        item_id=f"thumbnail_{tp.variant_id}",
+                        output_path=tp.output_path,
+                        cached=is_cached(tp.output_path, force=ctx.force),
+                        estimated_credits=0,
+                        description=f"Portada {tp.fmt} ({ctx.thumbnail_source})",
+                    )
+                )
         return GatePlan(
             gate_number=self.gate_number,
             name=self.name,
@@ -139,6 +172,41 @@ class Gate5Montage:
                 results.append(
                     GateItemResult(
                         item_id="master_video", status="GENERATED", output_path=master_out
+                    )
+                )
+
+        if step == "thumbnails" or (
+            step == "all" and _has_thumbnail_inputs(paths, ctx.thumbnail_source)
+        ):
+            print(
+                f"[Compuerta 5] Generando portadas ({'16:9 A/B/C' if landscape else '9:16 Short'}, fuente={ctx.thumbnail_source})...",
+                file=sys.stderr,
+                flush=True,
+            )
+            try:
+                thumb_results = generate_project_thumbnails(
+                    paths,
+                    is_long_form=landscape,
+                    source=ctx.thumbnail_source,
+                    engine=ctx.thumbnail_engine,
+                    force=ctx.force,
+                    executor=ctx.executor if ctx.thumbnail_source == "flow" else None,
+                    on_progress=lambda msg: print(f"[Compuerta 5] {msg}", file=sys.stderr, flush=True),
+                )
+                for tr in thumb_results:
+                    results.append(
+                        GateItemResult(
+                            item_id=f"thumbnail_{tr.variant_id}",
+                            status="CACHED" if tr.cached else "GENERATED",
+                            output_path=tr.output_path,
+                        )
+                    )
+            except FileNotFoundError as exc:
+                results.append(
+                    GateItemResult(
+                        item_id="thumbnails",
+                        status="FAILED" if step == "thumbnails" else "SKIPPED",
+                        message=str(exc),
                     )
                 )
 

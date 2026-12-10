@@ -91,6 +91,8 @@ class ExecutionContext:
     burn_subs: Optional[bool] = None
     whisper_model: str = "small"
     keep_clip_audio: bool = True
+    thumbnail_source: str = "keyframes"
+    thumbnail_engine: str = "auto"
 
     def should_run_scene(self, scene_id: str) -> bool:
         """Retorna True si la escena está incluida en `--scene` (o si no hay filtro)."""

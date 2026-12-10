@@ -37,6 +37,9 @@ class WorkspacePaths:
     referencias_txt: Optional[Path] = None
     keyframes_txt: Optional[Path] = None
     animaciones_txt: Optional[Path] = None
+    thumbnails_dir: Optional[Path] = None
+    thumbnail_prompts: Optional[Path] = None
+    publishing_metadata: Optional[Path] = None
 
     @staticmethod
     def _find_txt_prompt(prompts_dir: Path, exact_name: str, glob_pattern: str) -> Optional[Path]:
@@ -141,6 +144,9 @@ class WorkspacePaths:
             animaciones_txt=cls._find_txt_prompt(
                 prompts_dir, "Lista_Prompts_Animaciones.txt", "Lista_Prompts_Animaciones*.txt"
             ),
+            thumbnails_dir=out_root / cfg.thumbnails_subdir,
+            thumbnail_prompts=prompts_dir / "thumbnail_16x9.md",
+            publishing_metadata=in_root / "publishing" / "metadata.md",
         )
 
     @staticmethod

@@ -70,7 +70,7 @@ El CLI no asume rutas fijas: puedes apuntar a cualquier proyecto con `--work-dir
 | **2** | Keyframes de Escena (`Lista_Prompts_Keyframes*.txt` o `.md`, lotes ≤ 24 con `@referencias`) | Google Flow (**Agente de Flow** — Imagen 2K/1K) |
 | **3** | Animación de Video (`Lista_Prompts_Animaciones*.txt` o `.md`, failover parcial en cuentas alternas) | Google Flow (**Agente de Flow** — `Veo 3.1 - Lite`) |
 | **4** | Audio (Música Google Flow Music, SFX, Locución ElevenLabs / `edge-tts`) | Google Flow Music / ElevenLabs / `edge-tts` |
-| **5** | Subtítulos `.ass`/`.srt` con blindaje ortográfico, Montaje Final (`_Master.mp4`, limpio en largos, conserva audio nativo de clips `--clip-audio/--no-clip-audio`) y normalización `-14 LUFS` | `faster-whisper` + `ffmpeg` |
+| **5** | Subtítulos `.ass`/`.srt` con blindaje ortográfico, Montaje Final (`_Master.mp4`, limpio en largos, conserva audio nativo de clips `--clip-audio/--no-clip-audio`), normalización `-14 LUFS` y **Portadas** (`16:9` A/B/C en largos, `9:16` en Shorts) | `faster-whisper` + `ffmpeg` + Playwright/Pillow |
 
 ### Modo Agente de Flow y Archivos de Entrada (`prompts/`)
 - **Un solo proyecto unificado por episodio (reutilización en C1, C2 y C3):** Compuertas 1, 2 y 3 detectan si `<PROYECTO>` ya existe en Flow y lo abren directamente (creándolo solo si aún no existe) para compartir todas las referencias `@CHAR_XX`, `@PROP_XX`, `@LOC_XX` y `@S_XX_start`/`@S_XX_end`.
@@ -96,6 +96,9 @@ veoai run --work-dir /ruta/a/video_largo --gate all --project-type long --whispe
 # Re-renderizar únicamente el video maestro en Compuerta 5 sin regenerar subtítulos
 veoai run --work-dir /ruta/a/video_largo --gate 5 --project-type long --montage-step render --force
 
+# Generar únicamente las portadas desde Compuerta 5 (keyframes $0 o --thumbnail-source flow)
+veoai run --work-dir /ruta/a/mi_proyecto --gate 5 --montage-step thumbnails
+
 # Autorizar explícitamente la cuenta principal en un Short si las alternativas se agotaron
 veoai run --work-dir /ruta/a/mi_short --gate 3 --allow-primary
 
@@ -118,6 +121,14 @@ veoai image --prompt "Retrato del protagonista" --ref ./CHAR_01.png --output ./f
 
 # Generar video con modelo explícito y frame de referencia (ej. Veo 3.1 - Lite)
 veoai video --prompt "Transición suave" --start-frame ./s01_start.png --model "Veo 3.1 - Lite" --ar 16:9 --output ./s01.mp4
+
+# Generar portadas automáticamente para un episodio largo (3 variantes A/B/C 16:9) o Short (1 portada 9:16)
+veoai thumbnail --work-dir /ruta/a/EP-002 --source keyframes
+veoai thumbnail --work-dir /ruta/a/EP-002 --source flow   # genera fondos dedicados en Google Flow desde prompts/thumbnail_16x9.md
+veoai thumbnail --work-dir /ruta/a/SH-086                  # genera thumbnails/cover_9x16.png leyendo publishing/metadata.md
+
+# Generar una portada individual personalizada (con sello y logo opcionales)
+veoai thumbnail --image ./frame.png --output ./cover.png --format 9:16 --line1 "300" --line2 "ESFERAS" --badge "COSTA RICA" --tag "MI CANAL" --logo ./logo.png
 ```
 
 ---

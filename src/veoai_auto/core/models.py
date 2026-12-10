@@ -86,6 +86,7 @@ class WorkspaceConfig(BaseModel):
     sfx_subdir: str = "audio/sfx"
     scenes_temp_subdir: str = "audio/scenes_temp"
     output_subdir: str = "output"
+    thumbnails_subdir: str = "thumbnails"
     sfx_library_dir: Optional[str] = None
     extra_paths: Dict[str, str] = Field(default_factory=dict)
 

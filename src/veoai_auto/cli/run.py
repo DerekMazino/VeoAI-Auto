@@ -59,7 +59,17 @@ def run_command(
         "all", "--audio-step", help="Etapa de Compuerta 4: music, sfx, voices o all."
     ),
     montage_step: str = typer.Option(
-        "all", "--montage-step", help="Etapa de Compuerta 5: subtitles, render o all."
+        "all", "--montage-step", help="Etapa de Compuerta 5: subtitles, render, thumbnails o all."
+    ),
+    thumbnail_source: str = typer.Option(
+        "keyframes",
+        "--thumbnail-source",
+        help="Origen de imagen base para portadas en Compuerta 5: keyframes ($0) o flow.",
+    ),
+    thumbnail_engine: str = typer.Option(
+        "auto",
+        "--thumbnail-engine",
+        help="Motor de renderizado para portadas: auto, playwright o pillow.",
     ),
     gcp_project: Optional[str] = typer.Option(
         None, "--gcp-project", help="Google Cloud Project ID para Vertex AI Lyria."
@@ -148,8 +158,11 @@ def run_command(
             video_aspect_ratio=long_ar,
             gcp_project=gcp_project,
             audio_step=audio_step,
+            montage_step=montage_step,
             scenes_filter=scenes_filter,
             is_long_form=is_long,
+            thumbnail_source=thumbnail_source,
+            thumbnail_engine=thumbnail_engine,
         )
         plans = orchestrator.plan(paths, gate_numbers, ctx)
         pool_credits = AccountPoolManager().total_available_credits()
@@ -259,6 +272,8 @@ def run_command(
         burn_subs=burn_subs,
         whisper_model=whisper_model,
         keep_clip_audio=keep_clip_audio,
+        thumbnail_source=thumbnail_source,
+        thumbnail_engine=thumbnail_engine,
     )
     try:
         results = orchestrator.run(paths, gate_numbers, ctx)
