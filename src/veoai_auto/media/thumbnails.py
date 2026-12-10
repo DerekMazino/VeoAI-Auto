@@ -895,7 +895,7 @@ def parse_short_thumbnail_variant(paths: WorkspacePaths) -> ThumbnailVariantPlan
 
     overlay_text = ""
     suggested_scene: Optional[str] = None
-    badge_text = paths.project_name
+    badge_text = ""
 
     if meta_file.exists():
         text = meta_file.read_text(encoding="utf-8")

@@ -113,6 +113,7 @@ Macro shot of yellowed notebook and green oscilloscope, no text --ar 16:9
     assert short_plan.suggested_scene == "S_04_end"
     assert short_plan.line1 == "300"
     assert short_plan.line2 == "ESFERAS"
+    assert short_plan.badge == ""
     assert short_plan.output_path.name == "cover_9x16.png"
 
     # 3) Identidad agnóstica inferida desde carpeta padre de assets/
