@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 import os
+import re
 import signal
 import subprocess
 import time
@@ -54,6 +55,19 @@ def _import_playwright() -> Any:
         raise FlowExecutionError(
             "Playwright no está instalado. Ejecuta: pip install '.[flow]' && playwright install chromium"
         ) from exc
+
+
+def rewrite_prompt_mentions_for_labels(
+    prompt: str, mention_to_label: Dict[str, str]
+) -> str:
+    """Reescribe menciones `@stem` al `aria-label` real en Flow (ej. `@S_01_start` -> `@S_01_start.png`)."""
+    updated = prompt
+    for stem, actual_label in mention_to_label.items():
+        if not stem or not actual_label or actual_label.lower() == stem.lower():
+            continue
+        pattern = re.compile(rf"@({re.escape(stem)})(?![A-Za-z0-9_.])")
+        updated = pattern.sub(f"@{actual_label}", updated)
+    return updated
 
 
 class PlaywrightFlowSession:
@@ -1243,14 +1257,14 @@ class PlaywrightFlowSession:
             video_resolution=request.resolution.value,
         )
 
-    def _ensure_asset_in_project(self, file_path: Path) -> None:
-        """Garantiza que `file_path` exista en la biblioteca del proyecto actual de Flow."""
+    def _ensure_asset_in_project(self, file_path: Path) -> bool:
+        """Garantiza que `file_path` exista en el proyecto y retorna True si tiene etiqueta nombrada."""
         asset_stem = file_path.stem
         if asset_stem in self._known_project_assets:
-            return
+            return True
         if self._find_media_url_by_asset_name(asset_stem, "image", set()) is not None:
             self._known_project_assets.add(asset_stem)
-            return
+            return True
 
         for attempt in range(2):
             self._dismiss_overlays()
@@ -1268,35 +1282,41 @@ class PlaywrightFlowSession:
                 ]
                 if add_btns:
                     add_btn = add_btns[-1]
-            if add_btn is None:
-                return
-            add_btn.click(timeout=10_000, no_wait_after=True)
+        if add_btn is None:
+            return False
+        add_btn.click(timeout=10_000, no_wait_after=True)
+        self._page.wait_for_timeout(600)
+
+        search_selectors = (
+            ".cdk-overlay-container input[aria-label*='Buscar' i]",
+            ".cdk-overlay-container input[placeholder*='Buscar' i]",
+            ".cdk-overlay-container input[aria-label*='Search' i]",
+            ".cdk-overlay-container input[placeholder*='Search' i]",
+        )
+        found_existing = False
+        sbox = self._find_first_locator(search_selectors, timeout_ms=2_000)
+        if sbox is not None:
+            sbox.fill(asset_stem)
             self._page.wait_for_timeout(600)
+            cand = self._page.locator(
+                f".cdk-overlay-container button:has-text('{asset_stem}')"
+            ).first
+            try:
+                if cand.is_visible(timeout=1_200):
+                    found_existing = True
+            except Exception:
+                pass
 
-            search_selectors = (
-                ".cdk-overlay-container input[aria-label*='Buscar' i]",
-                ".cdk-overlay-container input[placeholder*='Buscar' i]",
-                ".cdk-overlay-container input[aria-label*='Search' i]",
-                ".cdk-overlay-container input[placeholder*='Search' i]",
-            )
-            found_existing = False
-            sbox = self._find_first_locator(search_selectors, timeout_ms=2_000)
-            if sbox is not None:
-                sbox.fill(asset_stem)
-                self._page.wait_for_timeout(600)
-                cand = self._page.locator(
-                    f".cdk-overlay-container button:has-text('{asset_stem}')"
-                ).first
-                try:
-                    if cand.is_visible(timeout=1_200):
-                        found_existing = True
-                except Exception:
-                    pass
+        if found_existing:
+            self._known_project_assets.add(asset_stem)
+            self._dismiss_overlays()
+            return True
 
-            if found_existing:
-                self._known_project_assets.add(asset_stem)
+        for attempt in range(2):
+            if attempt > 0:
                 self._dismiss_overlays()
-                return
+                add_btn.click(timeout=10_000, no_wait_after=True)
+                self._page.wait_for_timeout(600)
 
             modal_upload_selectors = (
                 ".cdk-overlay-container button:has-text('Subir archivo multimedia')",
@@ -1306,9 +1326,14 @@ class PlaywrightFlowSession:
             upload_btn = self._find_first_locator(modal_upload_selectors, timeout_ms=4_000)
             accepted_rights = False
             if upload_btn is not None:
-                with self._page.expect_file_chooser(timeout=15_000) as fc_info:
-                    upload_btn.click(timeout=5_000)
-                fc_info.value.set_files([str(file_path.expanduser().resolve())])
+                try:
+                    with self._page.expect_file_chooser(timeout=15_000) as fc_info:
+                        upload_btn.click(timeout=5_000)
+                    fc_info.value.set_files([str(file_path.expanduser().resolve())])
+                except Exception:
+                    file_inp = self._page.locator("input[type='file']").first
+                    if file_inp.count() > 0:
+                        file_inp.set_input_files(str(file_path.expanduser().resolve()))
                 self._page.wait_for_timeout(1_000)
                 accepted_rights = self._accept_upload_rights_modal()
                 for _ in range(40):
@@ -1320,23 +1345,18 @@ class PlaywrightFlowSession:
                     self._page.wait_for_timeout(500)
 
             self._dismiss_overlays()
-            # Verificar que el asset realmente quedó cargado en el proyecto (en cuentas nuevas,
-            # el modal de derechos puede descartar la primera subida).
-            confirmed = False
-            for _ in range(8):
+            # Verificar si Flow le asignó etiqueta nombrada en la grilla
+            for _ in range(6):
                 if self._find_media_url_by_asset_name(asset_stem, "image", set()) is not None:
-                    confirmed = True
-                    break
+                    self._known_project_assets.add(asset_stem)
+                    return True
                 self._page.wait_for_timeout(500)
 
-            if confirmed:
-                self._known_project_assets.add(asset_stem)
-                return
-            if attempt == 0 and (accepted_rights or upload_btn is not None):
+            if attempt == 0 and accepted_rights:
                 continue
 
-        self._known_project_assets.add(asset_stem)
         self._dismiss_overlays()
+        return False
 
     def _click_agent_confirm_button(self, timeout_seconds: float = 60.0) -> bool:
         """Espera el plan del Agente, cambia a Nano Banana 2.1 si hay límite y pulsa Opción B."""
@@ -1404,6 +1424,36 @@ class PlaywrightFlowSession:
                 if start_alias not in names:
                     names.append(start_alias)
         return names
+
+    def _get_tile_exact_label(
+        self, asset_name: str, media_kind: str = "image"
+    ) -> Optional[str]:
+        """Retorna el `aria-label` real de la tarjeta en Flow (ej. `S_01_start.png` o `S_01_start`)."""
+        candidate_names = self._candidate_asset_names(asset_name, media_kind)
+        try:
+            label = self._page.evaluate(
+                """({names, kind}) => {
+                    const targets = (names || []).map(n => n.trim().toLowerCase()).filter(Boolean);
+                    const stripExt = s => s.trim().toLowerCase().replace(/\\.(png|jpg|jpeg|webp|mp4)$/i, '');
+                    const tiles = Array.from(document.querySelectorAll('flow-grid-tile-container[aria-label]'));
+                    for (const target of targets) {
+                        for (const tile of tiles) {
+                            const raw = (tile.getAttribute('aria-label') || '').trim();
+                            if (stripExt(raw) !== target) continue;
+                            const tc = (tile.textContent || '').toLowerCase();
+                            const isVid = !!tile.querySelector('flow-video-tile, video') || tc.includes('play_circle') || tc.includes('videocam');
+                            if (kind === 'video' && !isVid) continue;
+                            if (kind !== 'video' && isVid) continue;
+                            return raw;
+                        }
+                    }
+                    return null;
+                }""",
+                {"names": candidate_names, "kind": media_kind},
+            )
+            return str(label).strip() if label else None
+        except Exception:
+            return None
 
     def _find_media_url_by_asset_name(
         self, asset_name: str, media_kind: str, already_seen: set[str]
@@ -1596,15 +1646,66 @@ class PlaywrightFlowSession:
             except Exception:
                 continue
 
+    def _handle_agent_transient_error(self, already_retried: bool) -> bool:
+        """Detecta errores transitorios del Agente ('Se ha producido un error. Inténtalo de nuevo.').
+
+        Intenta pulsar el botón de reintento una vez; si persiste o no existe botón,
+        lanza FlowRateLimitError para rotar automáticamente de cuenta.
+        """
+        try:
+            body_text = (self._page.inner_text("body") or "").lower()
+        except Exception:
+            return already_retried
+
+        transient_markers = (
+            "se ha producido un error",
+            "inténtalo de nuevo",
+            "intentalo de nuevo",
+            "something went wrong",
+            "please try again",
+        )
+        if not any(m in body_text for m in transient_markers):
+            return already_retried
+
+        if not already_retried:
+            retry_selectors = (
+                "button:has-text('Inténtalo de nuevo')",
+                "button:has-text('Intentalo de nuevo')",
+                "button:has-text('Reintentar')",
+                "button:has-text('Try again')",
+                "button:has-text('Retry')",
+            )
+            btn = self._find_first_locator(retry_selectors, timeout_ms=800)
+            if btn is not None and btn.is_enabled():
+                btn.click(timeout=3_000)
+                self._page.wait_for_timeout(3_000)
+                return True
+
+        raise FlowRateLimitError(
+            f"Error transitorio en Google Flow ('Se ha producido un error') para '{self.account.account_id}'.",
+            retry_after_seconds=30,
+        )
+
     def run_agent_batch(self, request: AgentBatchRequest) -> AgentBatchResult:
         """Ejecuta un lote de generación (hasta 24 prompts) usando el Agente de Flow."""
         self._ensure_flow_ready(
             force_new=request.create_new_project,
             project_name=request.flow_project_name,
         )
+        assets_to_attach: List[Path] = []
         for asset_path in request.upload_assets:
             if asset_path.exists() and asset_path.stat().st_size > 0:
-                self._ensure_asset_in_project(asset_path)
+                in_grid = self._ensure_asset_in_project(asset_path)
+                exact_label = self._get_tile_exact_label(asset_path.stem, "image")
+                # Si la imagen fue subida desde disco (con extensión .png/.jpg en su aria-label)
+                # o no aparece como entidad nombrada sin extensión, Flow Agent exige adjuntarla
+                # directamente desde el media picker (+).
+                is_uploaded_with_ext = bool(
+                    exact_label
+                    and exact_label.lower().endswith((".png", ".jpg", ".jpeg", ".webp"))
+                )
+                if not in_grid or exact_label is None or is_uploaded_with_ext:
+                    assets_to_attach.append(asset_path)
 
         self._dismiss_overlays()
         # Fijar variaciones en x1 en la configuración de Flow (por defecto Flow usa x2)
@@ -1616,6 +1717,17 @@ class PlaywrightFlowSession:
         )
         self._dismiss_overlays()
         self._ensure_flow_agent_on()
+
+        prompt_text = request.prompt
+        if assets_to_attach:
+            self._upload_files(assets_to_attach)
+            ordered = ", ".join(
+                f"{idx}) {p.stem}" for idx, p in enumerate(assets_to_attach, start=1)
+            )
+            prompt_text = (
+                f"{prompt_text}\n\n"
+                f"Use the attached images in exact order for the corresponding @references: {ordered}."
+            )
 
         baseline_srcs = set(self._collect_agent_gallery_srcs("image")) | set(
             self._collect_agent_gallery_srcs("video")
@@ -1629,7 +1741,7 @@ class PlaywrightFlowSession:
             )
         self._dismiss_overlays()
         prompt_box.click()
-        prompt_box.fill(request.prompt)
+        prompt_box.fill(prompt_text)
         self._page.wait_for_timeout(400)
 
         gen_btn = self._find_first_locator(GENERATE_BUTTON_SELECTORS)
@@ -1651,6 +1763,7 @@ class PlaywrightFlowSession:
         per_item_timeout = 95.0 if request.media_kind == "video" else 45.0
         total_timeout = max(180.0, len(pending) * per_item_timeout)
         deadline = time.monotonic() + total_timeout
+        transient_retried = False
 
         def _harvest_ready() -> None:
             for asset_name in list(pending.keys()):
@@ -1674,6 +1787,7 @@ class PlaywrightFlowSession:
         while pending and time.monotonic() < deadline:
             try:
                 self._check_page_errors()
+                transient_retried = self._handle_agent_transient_error(transient_retried)
             except (FlowQuotaExhaustedError, FlowRateLimitError):
                 # Guardar cualquier asset ya completado antes de rotar de cuenta
                 _harvest_ready()

@@ -299,3 +299,28 @@ def test_video_candidate_asset_names() -> None:
         "S_01_start",
     ]
 
+
+def test_rewrite_prompt_mentions_for_labels() -> None:
+    from veoai_auto.flow.playwright_flow import rewrite_prompt_mentions_for_labels
+
+    prompt = (
+        "1. S_02_start_video:\nAnimate @S_02_start: smooth push-in.\n"
+        "2. S_04_end_video:\nAnimate from @S_04_start to @S_04_end: transition.\n"
+        "3. S_03_start_video:\nAnimate @S_03_start: pan."
+    )
+    rewritten = rewrite_prompt_mentions_for_labels(
+        prompt,
+        {
+            "S_02_start": "S_02_start.png",
+            "S_04_start": "S_04_start.png",
+            "S_04_end": "S_04_end.png",
+            "S_03_start": "S_03_start",  # sin extensión -> no debe cambiar
+        },
+    )
+    assert "@S_02_start.png:" in rewritten
+    assert "@S_04_start.png to @S_04_end.png:" in rewritten
+    assert "@S_03_start:" in rewritten
+    assert "S_02_start_video:" in rewritten
+    # Idempotente si ya tiene .png
+    assert rewrite_prompt_mentions_for_labels(rewritten, {"S_02_start": "S_02_start.png"}) == rewritten
+
