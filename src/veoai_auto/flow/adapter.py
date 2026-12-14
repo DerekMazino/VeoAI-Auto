@@ -212,6 +212,7 @@ class AgentBatchRequest(BaseModel):
     upload_assets: List[Path] = Field(default_factory=list)
     flow_project_name: Optional[str] = None
     create_new_project: bool = False
+    replace_existing_assets: bool = False
     video_resolution: VideoResolution = VideoResolution.RES_1080P
 
 

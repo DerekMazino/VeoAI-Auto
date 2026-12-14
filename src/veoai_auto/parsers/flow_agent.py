@@ -224,6 +224,17 @@ def animations_to_agent_items(scenes: List[SceneKeyframeSpec]) -> List[AgentProm
     return items
 
 
+_BOT_HEADER_RE = re.compile(
+    r"(?im)^\s*PROMPT\s+FOR\s+FLOW\s+AGENT\s*:?\s*",
+)
+
+
+def sanitize_agent_prompt_text(text: str) -> str:
+    """Elimina encabezados robóticos como 'PROMPT FOR FLOW AGENT:' del texto enviado a Flow."""
+    cleaned = _BOT_HEADER_RE.sub("", text or "")
+    return cleaned.strip()
+
+
 def build_agent_batch_prompt(
     items: List[AgentPromptItem],
     media_kind: str,
@@ -262,6 +273,6 @@ def build_agent_batch_prompt(
     lines = [header, ""]
     for idx, item in enumerate(items, start=1):
         lines.append(f"{idx}. {item.name}:")
-        lines.append(item.prompt)
+        lines.append(sanitize_agent_prompt_text(item.prompt))
         lines.append("")
-    return "\n".join(lines).strip()
+    return sanitize_agent_prompt_text("\n".join(lines).strip())

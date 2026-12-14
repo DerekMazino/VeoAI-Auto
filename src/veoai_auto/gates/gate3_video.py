@@ -42,15 +42,16 @@ class Gate3Video:
         return animations_to_agent_items(scenes)
 
     def _find_start_frame(self, paths: WorkspacePaths, scene_id: str) -> Optional[Path]:
-        candidates = (
-            paths.keyframes_dir / f"{scene_id}_start.png",
-            paths.video_dir / f"{scene_id}.png",
-            paths.input_root / "video" / "keyframes" / f"{scene_id}_start.png",
-            paths.input_root / "video" / f"{scene_id}.png",
-        )
-        for cand in candidates:
-            if cand.exists() and cand.stat().st_size > 0:
-                return cand.resolve()
+        for ext in (".png", ".jpg", ".jpeg", ".webp"):
+            candidates = (
+                paths.keyframes_dir / f"{scene_id}_start{ext}",
+                paths.video_dir / f"{scene_id}{ext}",
+                paths.input_root / "video" / "keyframes" / f"{scene_id}_start{ext}",
+                paths.input_root / "video" / f"{scene_id}{ext}",
+            )
+            for cand in candidates:
+                if cand.exists() and cand.stat().st_size > 0:
+                    return cand.resolve()
         return None
 
     def _resolve_keyframes_for_item(
@@ -227,6 +228,7 @@ class Gate3Video:
                         model_name=VEO_LITE_MODEL,
                         upload_assets=upload_assets,
                         flow_project_name=paths.project_name,
+                        replace_existing_assets=bool(ctx.force or ctx.scenes_filter),
                         video_resolution=ctx.video_resolution,
                     )
                     res = session.run_agent_batch(batch_req)

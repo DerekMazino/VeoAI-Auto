@@ -324,3 +324,64 @@ def test_rewrite_prompt_mentions_for_labels() -> None:
     # Idempotente si ya tiene .png
     assert rewrite_prompt_mentions_for_labels(rewritten, {"S_02_start": "S_02_start.png"}) == rewritten
 
+
+def test_sanitize_agent_prompt_and_gate3_replace_flag(tmp_path: Path) -> None:
+    from veoai_auto.parsers.flow_agent import (
+        AgentPromptItem,
+        build_agent_batch_prompt,
+        sanitize_agent_prompt_text,
+    )
+
+    raw = "PROMPT FOR FLOW AGENT:\nAnimate @S_01_start: slow push-in."
+    assert "PROMPT FOR FLOW AGENT" not in sanitize_agent_prompt_text(raw)
+    assert sanitize_agent_prompt_text(raw).startswith("Animate @S_01_start")
+
+    batch_prompt = build_agent_batch_prompt(
+        [AgentPromptItem(name="S_01_start_video", prompt=raw, kind="video", scene_id="S_01")],
+        media_kind="video",
+        aspect_ratio="9:16",
+    )
+    assert "PROMPT FOR FLOW AGENT" not in batch_prompt
+
+    # Verificar replace_existing_assets=True cuando se regenera selectivamente con --scene
+    proj = tmp_path / "SH-093"
+    (proj / "prompts").mkdir(parents=True)
+    (proj / "video" / "keyframes").mkdir(parents=True)
+    (proj / "prompts" / "Lista_Prompts_Animaciones.txt").write_text(
+        "1. S_01_start_video:\nAnimate @S_01_start: slow push.\n",
+        encoding="utf-8",
+    )
+    (proj / "video" / "keyframes" / "S_01_start.png").write_bytes(b"new-kf")
+    (proj / "video" / "S_01.mp4").write_bytes(b"old-video")
+
+    paths = WorkspacePaths.resolve(work_dir=proj)
+    captured_reqs: List[AgentBatchRequest] = []
+
+    class _FakeSession:
+        def sync_credits(self):
+            return 50
+
+        def run_agent_batch(self, req: AgentBatchRequest) -> AgentBatchResult:
+            captured_reqs.append(req)
+            out = req.expected_outputs["S_01_start_video"]
+            out.write_bytes(b"new-video")
+            return AgentBatchResult(saved={"S_01_start_video": out}, account_id="flow_alt1", credits_spent=10)
+
+    class _FakeExecutor:
+        def execute(self, op, **kwargs):
+            from veoai_auto.core.models import AccountRecord
+
+            acc = AccountRecord(account_id="flow_alt1", profile_dir=str(tmp_path), credits_remaining=50)
+            return op(_FakeSession(), acc)
+
+    res = Gate3Video().run(
+        paths,
+        ExecutionContext(
+            executor=_FakeExecutor(),  # type: ignore[arg-type]
+            scenes_filter=["S_01"],
+        ),
+    )
+    assert res.generated_count == 1
+    assert len(captured_reqs) == 1
+    assert captured_reqs[0].replace_existing_assets is True
+

@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 
 from veoai_auto.core.errors import FlowExecutionError
 from veoai_auto.core.models import AccountRecord
+from veoai_auto.parsers.flow_agent import sanitize_agent_prompt_text
 from veoai_auto.flow.adapter import (
     AgentBatchRequest,
     AgentBatchResult,
@@ -586,12 +587,6 @@ class PlaywrightFlowSession:
                 if btn.is_visible(timeout=500):
                     btn.click()
                     self._page.wait_for_timeout(250)
-
-            # Si aún queda alguna miniatura/frame pegado en el compositor, recargar el proyecto
-            if composer.locator("img[src]").count() > 0 and "/project/" in self._page.url:
-                self._page.reload(wait_until="domcontentloaded", timeout=30_000)
-                self._page.wait_for_timeout(2_500)
-                self._dismiss_overlays()
         except Exception:
             pass
 
@@ -1425,6 +1420,86 @@ class PlaywrightFlowSession:
                     names.append(start_alias)
         return names
 
+    def _delete_asset_card_in_project(
+        self, asset_name: str, media_kind: str = "image"
+    ) -> bool:
+        """Elimina en Flow las tarjetas que coincidan con `asset_name` y `media_kind`."""
+        candidate_names = self._candidate_asset_names(asset_name, media_kind)
+        deleted_any = False
+        for _ in range(3):
+            try:
+                self._dismiss_overlays()
+                opened = self._page.evaluate(
+                    """({names, kind}) => {
+                        const targets = (names || []).map(n => n.trim().toLowerCase()).filter(Boolean);
+                        const stripExt = s => s.trim().toLowerCase().replace(/\\.(png|jpg|jpeg|webp|mp4)$/i, '');
+                        const tiles = Array.from(document.querySelectorAll('flow-grid-tile-container[aria-label]'));
+                        for (const target of targets) {
+                            for (const tile of tiles) {
+                                const label = stripExt(tile.getAttribute('aria-label') || '');
+                                if (label !== target) continue;
+                                const tc = (tile.textContent || '').toLowerCase();
+                                const isVid = !!tile.querySelector('flow-video-tile, video') || tc.includes('play_circle') || tc.includes('videocam');
+                                if (kind === 'video' && !isVid) continue;
+                                if (kind !== 'video' && isVid) continue;
+                                tile.scrollIntoView({ block: 'center' });
+                                tile.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+                                tile.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+                                const btns = Array.from(tile.querySelectorAll('button'));
+                                const more = btns.find(b => {
+                                    const txt = (b.innerText || b.textContent || '').toLowerCase();
+                                    const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+                                    return txt.includes('more_vert') || aria.includes('more') || aria.includes('más') || aria.includes('opciones') || aria.includes('options');
+                                });
+                                if (more) {
+                                    more.click();
+                                    return true;
+                                }
+                            }
+                        }
+                        return false;
+                    }""",
+                    {"names": candidate_names, "kind": media_kind},
+                )
+                if not opened:
+                    break
+                self._page.wait_for_timeout(500)
+                del_item = self._find_first_locator(
+                    (
+                        ".cdk-overlay-container [role='menuitem']:has-text('Eliminar')",
+                        ".cdk-overlay-container [role='menuitem']:has-text('Delete')",
+                        ".cdk-overlay-container button:has-text('Eliminar')",
+                        ".cdk-overlay-container button:has-text('Delete')",
+                    ),
+                    timeout_ms=2_500,
+                )
+                if del_item is None:
+                    self._dismiss_overlays()
+                    break
+                del_item.click(timeout=3_000)
+                self._page.wait_for_timeout(600)
+                # Confirmar diálogo si aparece
+                confirm_btn = self._find_first_locator(
+                    (
+                        ".cdk-overlay-container button:has-text('Eliminar')",
+                        ".cdk-overlay-container button:has-text('Delete')",
+                        ".cdk-overlay-container button:has-text('Confirmar')",
+                        ".cdk-overlay-container button:has-text('Confirm')",
+                    ),
+                    timeout_ms=1_500,
+                )
+                if confirm_btn is not None:
+                    confirm_btn.click(timeout=3_000)
+                    self._page.wait_for_timeout(800)
+                deleted_any = True
+                self._dismiss_overlays()
+            except Exception:
+                self._dismiss_overlays()
+                break
+        if deleted_any:
+            self._known_project_assets.discard(asset_name)
+        return deleted_any
+
     def _get_tile_exact_label(
         self, asset_name: str, media_kind: str = "image"
     ) -> Optional[str]:
@@ -1646,16 +1721,12 @@ class PlaywrightFlowSession:
             except Exception:
                 continue
 
-    def _handle_agent_transient_error(self, already_retried: bool) -> bool:
-        """Detecta errores transitorios del Agente ('Se ha producido un error. Inténtalo de nuevo.').
-
-        Intenta pulsar el botón de reintento una vez; si persiste o no existe botón,
-        lanza FlowRateLimitError para rotar automáticamente de cuenta.
-        """
+    def _has_agent_transient_error(self) -> bool:
+        """Detecta si aparece el aviso transitorio 'Se ha producido un error. Inténtalo de nuevo.'."""
         try:
             body_text = (self._page.inner_text("body") or "").lower()
         except Exception:
-            return already_retried
+            return False
 
         transient_markers = (
             "se ha producido un error",
@@ -1664,27 +1735,185 @@ class PlaywrightFlowSession:
             "something went wrong",
             "please try again",
         )
-        if not any(m in body_text for m in transient_markers):
-            return already_retried
+        return any(m in body_text for m in transient_markers)
 
-        if not already_retried:
-            retry_selectors = (
-                "button:has-text('Inténtalo de nuevo')",
-                "button:has-text('Intentalo de nuevo')",
-                "button:has-text('Reintentar')",
-                "button:has-text('Try again')",
-                "button:has-text('Retry')",
-            )
-            btn = self._find_first_locator(retry_selectors, timeout_ms=800)
-            if btn is not None and btn.is_enabled():
-                btn.click(timeout=3_000)
-                self._page.wait_for_timeout(3_000)
-                return True
-
-        raise FlowRateLimitError(
-            f"Error transitorio en Google Flow ('Se ha producido un error') para '{self.account.account_id}'.",
-            retry_after_seconds=30,
+    def _configure_agent_settings(
+        self,
+        media_kind: str,
+        ratio_value: str,
+        variations: int = 1,
+        model_name: Optional[str] = None,
+    ) -> bool:
+        """Configura el Agente desde el panel 'Configuración del agente' (sin apagar el agente)."""
+        self._dismiss_overlays()
+        self._ensure_flow_agent_on()
+        gear = self._find_first_locator(
+            (
+                "button[aria-label*='Configuración del agente' i]",
+                "button[aria-label*='Agent settings' i]",
+            ),
+            timeout_ms=3_000,
         )
+        if gear is None:
+            return False
+
+        try:
+            gear.click(timeout=4_000)
+            self._page.wait_for_timeout(1_000)
+
+            # 1) Confirmar antes de generar -> Nunca / Never
+            never_radio = self._find_first_locator(
+                (
+                    "button[role='radio']:has-text('Nunca')",
+                    "button[role='radio']:has-text('Never')",
+                ),
+                timeout_ms=2_000,
+            )
+            if never_radio is not None:
+                try:
+                    if never_radio.get_attribute("aria-checked") != "true":
+                        never_radio.click(timeout=3_000)
+                        self._page.wait_for_timeout(400)
+                except Exception:
+                    pass
+
+            # 2) Abrir subpanel de Valores predeterminados (imagen o vídeo)
+            row_selectors = (
+                (
+                    "button:has-text('Valores predeterminados de imagen')",
+                    "button:has-text('Image defaults')",
+                )
+                if media_kind == "image"
+                else (
+                    "button:has-text('Valores predeterminados de vídeo')",
+                    "button:has-text('Valores predeterminados de video')",
+                    "button:has-text('Video defaults')",
+                )
+            )
+            defaults_row = self._find_first_locator(row_selectors, timeout_ms=2_500)
+            if defaults_row is not None:
+                defaults_row.click(timeout=3_000)
+                self._page.wait_for_timeout(900)
+
+                # 2a) Modelo (si hay combobox/mat-select visible en el subpanel)
+                if model_name:
+                    model_sel = self._find_first_locator(
+                        (
+                            "mat-select",
+                            "[role='combobox']",
+                            "button[aria-haspopup='listbox']",
+                            "button:has-text('Omni')",
+                            "button:has-text('Veo 3')",
+                            "button:has-text('Nano Banana')",
+                        ),
+                        timeout_ms=1_500,
+                    )
+                    if model_sel is not None:
+                        try:
+                            cur = (model_sel.inner_text() or "").strip()
+                            if model_name.lower() not in cur.lower():
+                                model_sel.click(timeout=3_000)
+                                self._page.wait_for_timeout(500)
+                                opt = self._find_first_locator(
+                                    (
+                                        f".cdk-overlay-container [role='option']:has-text('{model_name}')",
+                                        f".cdk-overlay-container [role='menuitem']:has-text('{model_name}')",
+                                        f".cdk-overlay-container button:has-text('{model_name}')",
+                                        f".cdk-overlay-container mat-option:has-text('{model_name}')",
+                                    ),
+                                    timeout_ms=2_000,
+                                )
+                                if opt is not None:
+                                    opt.click(timeout=3_000)
+                                    self._page.wait_for_timeout(500)
+                                else:
+                                    self._dismiss_overlays()
+                        except Exception:
+                            self._dismiss_overlays()
+
+                # 2b) Relación de aspecto
+                if media_kind == "video":
+                    ratio_radio = self._find_first_locator(
+                        (f"button[role='radio']:has-text('{ratio_value}')",),
+                        timeout_ms=2_000,
+                    )
+                    if ratio_radio is not None:
+                        try:
+                            if ratio_radio.get_attribute("aria-checked") != "true":
+                                ratio_radio.click(timeout=3_000)
+                                self._page.wait_for_timeout(400)
+                        except Exception:
+                            pass
+                else:
+                    ar_btn = self._find_first_locator(
+                        (
+                            "button[aria-label*='Relación de aspecto' i]",
+                            "button[aria-label*='Aspect ratio' i]",
+                        ),
+                        timeout_ms=2_000,
+                    )
+                    if ar_btn is not None:
+                        try:
+                            cur_ar = (ar_btn.inner_text() or "").strip()
+                            if ratio_value not in cur_ar:
+                                ar_btn.click(timeout=3_000)
+                                self._page.wait_for_timeout(400)
+                                ar_opt = self._find_first_locator(
+                                    (
+                                        f".cdk-overlay-container [role='option']:has-text('{ratio_value}')",
+                                        f".cdk-overlay-container [role='menuitem']:has-text('{ratio_value}')",
+                                        f".cdk-overlay-container button:has-text('{ratio_value}')",
+                                    ),
+                                    timeout_ms=2_000,
+                                )
+                                if ar_opt is not None:
+                                    ar_opt.click(timeout=3_000)
+                                    self._page.wait_for_timeout(400)
+                        except Exception:
+                            self._dismiss_overlays()
+
+                # 2c) Variaciones (x1)
+                var_radio = self._find_first_locator(
+                    (f"button[role='radio']:has-text('x{variations}')",),
+                    timeout_ms=2_000,
+                )
+                if var_radio is not None:
+                    try:
+                        if var_radio.get_attribute("aria-checked") != "true":
+                            var_radio.click(timeout=3_000)
+                            self._page.wait_for_timeout(400)
+                    except Exception:
+                        pass
+
+                # Salir del subpanel hacia 'Configuración del agente'
+                back_btn = self._find_first_locator(
+                    (
+                        "button[aria-label='Atrás']",
+                        "button[aria-label='Back']",
+                        "button:has-text('arrow_back')",
+                    ),
+                    timeout_ms=2_000,
+                )
+                if back_btn is not None:
+                    back_btn.click(timeout=3_000)
+                    self._page.wait_for_timeout(600)
+
+            # Salir de 'Configuración del agente' hacia el chat del agente
+            back_main = self._find_first_locator(
+                (
+                    "button[aria-label='Atrás']",
+                    "button[aria-label='Back']",
+                    "button:has-text('arrow_back')",
+                ),
+                timeout_ms=2_000,
+            )
+            if back_main is not None:
+                back_main.click(timeout=3_000)
+                self._page.wait_for_timeout(600)
+            return True
+        except Exception:
+            self._dismiss_overlays()
+            return False
 
     def run_agent_batch(self, request: AgentBatchRequest) -> AgentBatchResult:
         """Ejecuta un lote de generación (hasta 24 prompts) usando el Agente de Flow."""
@@ -1692,6 +1921,44 @@ class PlaywrightFlowSession:
             force_new=request.create_new_project,
             project_name=request.flow_project_name,
         )
+
+        # 1) Regeneración selectiva/forzada de video: eliminar keyframes y videos viejos en Flow
+        if request.replace_existing_assets and request.media_kind == "video":
+            for asset_path in request.upload_assets:
+                self._delete_asset_card_in_project(asset_path.stem, "image")
+                self._known_project_assets.discard(asset_path.stem)
+            for out_name in request.expected_outputs:
+                self._delete_asset_card_in_project(out_name, "video")
+                self._known_project_assets.discard(out_name)
+
+        # 2) Rescate de videos ya generados en el proyecto (sin --scene/--force) antes de gastar créditos
+        if not request.replace_existing_assets and request.media_kind == "video":
+            rescued: Dict[str, Path] = {}
+            rescued_urls: set[str] = set()
+            for asset_name, out_path in request.expected_outputs.items():
+                existing_url = self._find_media_url_by_asset_name(
+                    asset_name, "video", rescued_urls
+                )
+                if existing_url is None:
+                    continue
+                if self._download_agent_media(
+                    existing_url,
+                    out_path,
+                    "video",
+                    request.video_resolution.value,
+                ):
+                    rescued_urls.add(existing_url)
+                    rescued[asset_name] = out_path
+                    self._known_project_assets.add(asset_name)
+            if rescued:
+                # Retornamos lo rescatado (0 créditos) para que Gate3 recalcule solo lo faltante
+                return AgentBatchResult(
+                    saved=rescued,
+                    failed={},
+                    account_id=self.account.account_id,
+                    credits_spent=0,
+                )
+
         assets_to_attach: List[Path] = []
         for asset_path in request.upload_assets:
             if asset_path.exists() and asset_path.stat().st_size > 0:
@@ -1708,19 +1975,25 @@ class PlaywrightFlowSession:
                     assets_to_attach.append(asset_path)
 
         self._dismiss_overlays()
-        # Fijar variaciones en x1 en la configuración de Flow (por defecto Flow usa x2)
-        self._configure_settings(
+        # Configurar el Agente directamente desde el panel 'Configuración del agente' (sin apagarlo)
+        configured_via_agent = self._configure_agent_settings(
             media_kind=request.media_kind,
             ratio_value=request.aspect_ratio.value,
             variations=1,
             model_name=request.model_name,
         )
-        self._dismiss_overlays()
-        self._ensure_flow_agent_on()
+        if not configured_via_agent:
+            self._configure_settings(
+                media_kind=request.media_kind,
+                ratio_value=request.aspect_ratio.value,
+                variations=1,
+                model_name=request.model_name,
+            )
+            self._dismiss_overlays()
+            self._ensure_flow_agent_on()
 
-        prompt_text = request.prompt
+        prompt_text = sanitize_agent_prompt_text(request.prompt)
         if assets_to_attach:
-            self._upload_files(assets_to_attach)
             ordered = ", ".join(
                 f"{idx}) {p.stem}" for idx, p in enumerate(assets_to_attach, start=1)
             )
@@ -1734,26 +2007,32 @@ class PlaywrightFlowSession:
         )
         credits_before = self.sync_credits()
 
-        prompt_box = self._find_first_locator(PROMPT_INPUT_SELECTORS)
-        if prompt_box is None:
-            raise FlowExecutionError(
-                "No se encontró el campo de prompt del Agente en Google Flow."
-            )
-        self._dismiss_overlays()
-        prompt_box.click()
-        prompt_box.fill(prompt_text)
-        self._page.wait_for_timeout(400)
+        def _submit_prompt_to_agent() -> None:
+            self._dismiss_overlays()
+            self._ensure_flow_agent_on()
+            if assets_to_attach:
+                self._upload_files(assets_to_attach)
+            prompt_box = self._find_first_locator(PROMPT_INPUT_SELECTORS)
+            if prompt_box is None:
+                raise FlowExecutionError(
+                    "No se encontró el campo de prompt del Agente en Google Flow."
+                )
+            self._dismiss_overlays()
+            prompt_box.click()
+            prompt_box.fill(prompt_text)
+            self._page.wait_for_timeout(400)
 
-        gen_btn = self._find_first_locator(GENERATE_BUTTON_SELECTORS)
-        if gen_btn is None:
-            raise FlowExecutionError(
-                "No se encontró el botón de enviar al Agente en Google Flow."
-            )
-        gen_btn.click()
-        self._page.wait_for_timeout(2_500)
+            gen_btn = self._find_first_locator(GENERATE_BUTTON_SELECTORS)
+            if gen_btn is None:
+                raise FlowExecutionError(
+                    "No se encontró el botón de enviar al Agente en Google Flow."
+                )
+            gen_btn.click()
+            self._page.wait_for_timeout(2_500)
+            # Esperar el plan/cálculo de créditos del Agente y pulsar 'Aprobar siempre en el proyecto'
+            self._click_agent_confirm_button(timeout_seconds=60.0)
 
-        # Esperar el plan/cálculo de créditos del Agente y pulsar 'Aprobar siempre en el proyecto'
-        self._click_agent_confirm_button(timeout_seconds=60.0)
+        _submit_prompt_to_agent()
 
         pending: Dict[str, Path] = dict(request.expected_outputs)
         saved: Dict[str, Path] = {}
@@ -1763,7 +2042,7 @@ class PlaywrightFlowSession:
         per_item_timeout = 95.0 if request.media_kind == "video" else 45.0
         total_timeout = max(180.0, len(pending) * per_item_timeout)
         deadline = time.monotonic() + total_timeout
-        transient_retried = False
+        transient_reloaded = False
 
         def _harvest_ready() -> None:
             for asset_name in list(pending.keys()):
@@ -1787,10 +2066,33 @@ class PlaywrightFlowSession:
         while pending and time.monotonic() < deadline:
             try:
                 self._check_page_errors()
-                transient_retried = self._handle_agent_transient_error(transient_retried)
+                if self._has_agent_transient_error():
+                    _harvest_ready()
+                    if not pending:
+                        break
+                    if not transient_reloaded:
+                        transient_reloaded = True
+                        self._page.reload(wait_until="domcontentloaded", timeout=30_000)
+                        self._page.wait_for_timeout(3_000)
+                        self._dismiss_overlays()
+                        _harvest_ready()
+                        if not pending:
+                            break
+                        if saved:
+                            # Ya se rescataron algunos: salir para que la compuerta reenvíe solo los faltantes
+                            break
+                        _submit_prompt_to_agent()
+                        continue
+                    raise FlowRateLimitError(
+                        f"Error transitorio persistente tras recargar en Google Flow para '{self.account.account_id}'.",
+                        retry_after_seconds=30,
+                    )
             except (FlowQuotaExhaustedError, FlowRateLimitError):
-                # Guardar cualquier asset ya completado antes de rotar de cuenta
+                # Guardar cualquier asset ya completado (doble pasada) antes de rotar de cuenta
                 _harvest_ready()
+                if pending:
+                    self._page.wait_for_timeout(2_000)
+                    _harvest_ready()
                 if not pending:
                     break
                 raise
