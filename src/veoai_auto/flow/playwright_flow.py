@@ -599,32 +599,49 @@ class PlaywrightFlowSession:
             ".cdk-overlay-container input[placeholder*='Search' i]",
         )
         file_name = file_path.name
+        file_stem = file_path.stem
 
         def _search_and_find() -> Any:
             sbox = self._find_first_locator(search_selectors, timeout_ms=2_000)
             if sbox is not None:
-                sbox.fill(file_name)
+                sbox.fill(file_stem)
                 self._page.wait_for_timeout(600)
-            cand = self._page.locator(
-                f".cdk-overlay-container button:has-text('{file_name}')"
-            ).first
-            try:
-                if cand.is_visible(timeout=1_500):
-                    return cand
-            except Exception:
-                pass
+            for query in (file_name, file_stem):
+                for sel in (
+                    f".cdk-overlay-container button:has-text('{query}')",
+                    f".cdk-overlay-container [aria-label*='{query}' i]",
+                    f".cdk-overlay-container flow-grid-tile-container[aria-label*='{query}' i]",
+                ):
+                    cand = self._page.locator(sel).first
+                    try:
+                        if cand.is_visible(timeout=900):
+                            return cand
+                    except Exception:
+                        continue
             return None
 
         match_btn = _search_and_find()
         if match_btn is None:
-            upload_btn = self._find_first_locator(UPLOAD_MEDIA_SELECTORS, timeout_ms=4_000)
+            modal_upload_selectors = (
+                ".cdk-overlay-container button:has-text('Subir archivo multimedia')",
+                ".cdk-overlay-container button:has-text('Subir imagen')",
+                ".cdk-overlay-container button:has-text('Upload media')",
+                ".cdk-overlay-container button:has-text('Upload image')",
+                ".cdk-overlay-container button:has-text('upload')",
+            ) + UPLOAD_MEDIA_SELECTORS
+            upload_btn = self._find_first_locator(modal_upload_selectors, timeout_ms=4_000)
             if upload_btn is None:
                 raise FlowExecutionError(
                     f"No se encontró '{file_name}' ni el botón de subida en el modal de Flow."
                 )
-            with self._page.expect_file_chooser(timeout=15_000) as fc_info:
-                upload_btn.click()
-            fc_info.value.set_files([str(file_path.expanduser().resolve())])
+            try:
+                with self._page.expect_file_chooser(timeout=15_000) as fc_info:
+                    upload_btn.click(timeout=5_000)
+                fc_info.value.set_files([str(file_path.expanduser().resolve())])
+            except Exception:
+                file_inp = self._page.locator("input[type='file']").first
+                if file_inp.count() > 0:
+                    file_inp.set_input_files(str(file_path.expanduser().resolve()))
             self._page.wait_for_timeout(800)
             self._accept_upload_rights_modal()
             for _ in range(40):
@@ -1795,41 +1812,54 @@ class PlaywrightFlowSession:
                 defaults_row.click(timeout=3_000)
                 self._page.wait_for_timeout(900)
 
-                # 2a) Modelo (si hay combobox/mat-select visible en el subpanel)
+                # 2a) Modelo (radio directo en Valores predeterminados de vídeo o combobox en imagen)
                 if model_name:
-                    model_sel = self._find_first_locator(
+                    radio_model = self._find_first_locator(
                         (
-                            "mat-select",
-                            "[role='combobox']",
-                            "button[aria-haspopup='listbox']",
-                            "button:has-text('Omni')",
-                            "button:has-text('Veo 3')",
-                            "button:has-text('Nano Banana')",
+                            f"mat-radio-button:has-text('{model_name}')",
+                            f"[role='radio']:has-text('{model_name}')",
+                            f"label:has-text('{model_name}')",
+                            f"div:has-text('{model_name}')",
                         ),
                         timeout_ms=1_500,
                     )
-                    if model_sel is not None:
+                    if radio_model is not None:
                         try:
-                            cur = (model_sel.inner_text() or "").strip()
-                            if model_name.lower() not in cur.lower():
-                                model_sel.click(timeout=3_000)
-                                self._page.wait_for_timeout(500)
-                                opt = self._find_first_locator(
-                                    (
-                                        f".cdk-overlay-container [role='option']:has-text('{model_name}')",
-                                        f".cdk-overlay-container [role='menuitem']:has-text('{model_name}')",
-                                        f".cdk-overlay-container button:has-text('{model_name}')",
-                                        f".cdk-overlay-container mat-option:has-text('{model_name}')",
-                                    ),
-                                    timeout_ms=2_000,
-                                )
-                                if opt is not None:
-                                    opt.click(timeout=3_000)
-                                    self._page.wait_for_timeout(500)
-                                else:
-                                    self._dismiss_overlays()
+                            radio_model.click(timeout=3_000)
+                            self._page.wait_for_timeout(400)
                         except Exception:
-                            self._dismiss_overlays()
+                            pass
+                    else:
+                        model_sel = self._find_first_locator(
+                            (
+                                "mat-select",
+                                "[role='combobox']",
+                                "button[aria-haspopup='listbox']",
+                            ),
+                            timeout_ms=1_500,
+                        )
+                        if model_sel is not None:
+                            try:
+                                cur = (model_sel.inner_text() or "").strip()
+                                if model_name.lower() not in cur.lower():
+                                    model_sel.click(timeout=3_000)
+                                    self._page.wait_for_timeout(500)
+                                    opt = self._find_first_locator(
+                                        (
+                                            f".cdk-overlay-container [role='option']:has-text('{model_name}')",
+                                            f".cdk-overlay-container [role='menuitem']:has-text('{model_name}')",
+                                            f".cdk-overlay-container button:has-text('{model_name}')",
+                                            f".cdk-overlay-container mat-option:has-text('{model_name}')",
+                                        ),
+                                        timeout_ms=2_000,
+                                    )
+                                    if opt is not None:
+                                        opt.click(timeout=3_000)
+                                        self._page.wait_for_timeout(500)
+                                    else:
+                                        self._dismiss_overlays()
+                            except Exception:
+                                self._dismiss_overlays()
 
                 # 2b) Relación de aspecto
                 if media_kind == "video":
@@ -1885,31 +1915,37 @@ class PlaywrightFlowSession:
                     except Exception:
                         pass
 
-                # Salir del subpanel hacia 'Configuración del agente'
-                back_btn = self._find_first_locator(
-                    (
-                        "button[aria-label='Atrás']",
-                        "button[aria-label='Back']",
-                        "button:has-text('arrow_back')",
-                    ),
-                    timeout_ms=2_000,
-                )
-                if back_btn is not None:
-                    back_btn.click(timeout=3_000)
-                    self._page.wait_for_timeout(600)
-
-            # Salir de 'Configuración del agente' hacia el chat del agente
-            back_main = self._find_first_locator(
-                (
-                    "button[aria-label='Atrás']",
-                    "button[aria-label='Back']",
-                    "button:has-text('arrow_back')",
-                ),
-                timeout_ms=2_000,
-            )
-            if back_main is not None:
-                back_main.click(timeout=3_000)
-                self._page.wait_for_timeout(600)
+                # Salir del subpanel hacia 'Configuración del agente' y luego cerrar al chat
+            for _ in range(3):
+                still_in_settings = False
+                for heading in (
+                    "Valores predeterminados de vídeo",
+                    "Valores predeterminados de video",
+                    "Valores predeterminados de imagen",
+                    "Video defaults",
+                    "Image defaults",
+                    "Configuración del agente",
+                    "Agent settings",
+                ):
+                    try:
+                        if self._page.get_by_text(heading, exact=True).first.is_visible(timeout=350):
+                            still_in_settings = True
+                            break
+                    except Exception:
+                        continue
+                if not still_in_settings:
+                    break
+                back_btn = self._page.locator(
+                    "button[aria-label='Atrás'], button[aria-label='Back'], button:has-text('arrow_back')"
+                ).last
+                try:
+                    if back_btn.is_visible(timeout=1_500):
+                        back_btn.click(timeout=3_000)
+                        self._page.wait_for_timeout(700)
+                    else:
+                        break
+                except Exception:
+                    break
             return True
         except Exception:
             self._dismiss_overlays()
