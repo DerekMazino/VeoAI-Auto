@@ -187,12 +187,38 @@ class PlaywrightFlowSession:
         except Exception:
             self._dismiss_overlays()
 
+    def _ensure_projects_tab_visible(self) -> None:
+        """En la nueva portada de Flow, baja a la sección de proyectos y activa la pestaña 'Proyectos'."""
+        try:
+            self._dismiss_overlays()
+            tab = self._find_first_locator(
+                (
+                    "button[role='tab']:has-text('Proyectos')",
+                    "button[role='tab']:has-text('Projects')",
+                    "button:has-text('Proyectos')",
+                    "button:has-text('Projects')",
+                ),
+                timeout_ms=3_000,
+            )
+            if tab is not None:
+                try:
+                    tab.scroll_into_view_if_needed(timeout=3_000)
+                except Exception:
+                    pass
+                if tab.get_attribute("aria-selected") != "true":
+                    tab.click(timeout=3_000)
+                    self._page.wait_for_timeout(1_200)
+            self._page.evaluate("window.scrollBy(0, 500)")
+            self._page.wait_for_timeout(800)
+        except Exception:
+            pass
+
     def _open_existing_project_by_name(self, project_name: str) -> bool:
         """Busca en la portada de Flow un proyecto existente con nombre `project_name` y lo abre."""
         if not project_name:
             return False
         try:
-            self._dismiss_overlays()
+            self._ensure_projects_tab_visible()
             # Esperar brevemente a que cargue la grilla/lista de proyectos
             try:
                 self._page.locator("a[href*='/project/']").first.wait_for(
@@ -275,9 +301,14 @@ class PlaywrightFlowSession:
                 self._known_project_assets.clear()
                 return self._page.url
 
+            self._ensure_projects_tab_visible()
             self._dismiss_overlays()
             new_btn = self._find_first_locator(NEW_PROJECT_BUTTON_SELECTORS, timeout_ms=5_000)
             if new_btn is not None:
+                try:
+                    new_btn.scroll_into_view_if_needed(timeout=3_000)
+                except Exception:
+                    pass
                 new_btn.click()
                 self._page.wait_for_url("**/project/**", timeout=30_000)
                 self._page.wait_for_timeout(2_500)

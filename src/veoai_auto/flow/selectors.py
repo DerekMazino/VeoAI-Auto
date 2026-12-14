@@ -32,6 +32,12 @@ AUTH_URL_PATTERNS = (
 NEW_PROJECT_BUTTON_SELECTORS = (
     "button:has-text('Nuevo proyecto')",
     "button:has-text('New project')",
+    "[role='button']:has-text('Nuevo proyecto')",
+    "[role='button']:has-text('New project')",
+    "a:has-text('Nuevo proyecto')",
+    "a:has-text('New project')",
+    "div:has-text('Nuevo proyecto')",
+    "div:has-text('New project')",
 )
 
 SETTINGS_PILL_SELECTORS = (
