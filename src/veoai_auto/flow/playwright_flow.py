@@ -2208,12 +2208,33 @@ class PlaywrightFlowSession:
                 f"(ejecuta: veoai accounts auth {self.account.account_id} --music)."
             )
 
-        prompt_box = self._find_first_locator(MUSIC_PROMPT_SELECTORS, timeout_ms=5_000)
+        prompt_box = self._find_first_locator(MUSIC_PROMPT_SELECTORS, timeout_ms=8_000)
         if prompt_box is None:
             raise FlowExecutionError(
                 "No se encontró el campo de prompt en Google Flow Music."
             )
 
+        # Esperar a que hidrate la lista inicial de canciones (/song/<uuid>) para no confundir pistas previas
+        try:
+            self._page.locator("a[href*='/song/']").first.wait_for(
+                state="attached", timeout=6_000
+            )
+            self._page.wait_for_timeout(1_500)
+        except Exception:
+            pass
+
+        baseline_song_hrefs = set(
+            self._page.eval_on_selector_all(
+                "a[href*='/song/']",
+                "els => els.map(e => e.getAttribute('href')).filter(Boolean)",
+            )
+            or []
+        )
+        baseline_uuids = {
+            href.rstrip("/").split("/")[-1]
+            for href in baseline_song_hrefs
+            if "/song/" in href
+        }
         existing_audio_srcs = set(
             self._page.eval_on_selector_all(
                 "audio[src], audio source[src]",
@@ -2222,64 +2243,120 @@ class PlaywrightFlowSession:
             or []
         )
 
-        final_prompt = request.prompt
-        if request.instrumental and "instrumental" not in final_prompt.lower():
-            final_prompt = f"{final_prompt}, instrumental only, no vocals"
+        captured_net_audio: List[str] = []
 
-        self._dismiss_overlays()
-        prompt_box.click()
-        prompt_box.fill(final_prompt)
-        self._page.wait_for_timeout(300)
-
-        submit_btn = self._find_first_locator(MUSIC_SUBMIT_SELECTORS, timeout_ms=2_500)
-        if submit_btn is not None:
-            submit_btn.click()
-        else:
-            self._page.keyboard.press("Enter")
-
-        deadline = time.monotonic() + 180.0
-        new_audio_url: Optional[str] = None
-        download_btn = None
-
-        while time.monotonic() < deadline:
-            current_srcs = (
-                self._page.eval_on_selector_all(
-                    "audio[src], audio source[src]",
-                    "els => els.map(e => e.getAttribute('src')).filter(Boolean)",
-                )
-                or []
-            )
-            for src in current_srcs:
-                if src not in existing_audio_srcs and (
-                    src.startswith("http") or src.startswith("blob:")
+        def _on_music_response(resp: Any) -> None:
+            try:
+                url = resp.url or ""
+                ct = (resp.headers.get("content-type") or "").lower()
+                if not (
+                    "audio/" in ct
+                    or ".m4a" in url
+                    or ".mp3" in url
+                    or ".wav" in url
                 ):
-                    new_audio_url = src
+                    return
+                if resp.status not in (200, 206):
+                    return
+                if any(uid in url for uid in baseline_uuids):
+                    return
+                if url not in captured_net_audio:
+                    captured_net_audio.append(url)
+            except Exception:
+                pass
+
+        self._page.on("response", _on_music_response)
+        try:
+            final_prompt = request.prompt
+            if request.instrumental and "instrumental" not in final_prompt.lower():
+                final_prompt = f"{final_prompt}, instrumental only, no vocals"
+
+            self._dismiss_overlays()
+            prompt_box.click()
+            prompt_box.fill(final_prompt)
+            self._page.wait_for_timeout(400)
+
+            submit_btn = self._find_first_locator(MUSIC_SUBMIT_SELECTORS, timeout_ms=2_500)
+            if submit_btn is not None:
+                submit_btn.click()
+            else:
+                self._page.keyboard.press("Enter")
+
+            deadline = time.monotonic() + 180.0
+            new_audio_url: Optional[str] = None
+            download_btn = None
+
+            while time.monotonic() < deadline:
+                if captured_net_audio:
+                    new_audio_url = captured_net_audio[-1]
                     break
-            if new_audio_url is not None:
-                break
 
-            dl_cand = self._find_first_locator(DOWNLOAD_BUTTON_SELECTORS, timeout_ms=800)
-            if dl_cand is not None:
-                download_btn = dl_cand
-                break
-            time.sleep(self._poll_interval)
-
-        request.output_path.parent.mkdir(parents=True, exist_ok=True)
-        if download_btn is not None:
-            with self._page.expect_download(timeout=30_000) as dl_info:
-                download_btn.click()
-            dl_info.value.save_as(str(request.output_path))
-        elif new_audio_url is not None:
-            resp = self._context.request.get(new_audio_url, timeout=60_000)
-            if not resp.ok:
-                raise FlowExecutionError(
-                    f"No se pudo descargar la pista de Flow Music ({resp.status})."
+                # Revisar si apareció un nuevo enlace /song/<uuid> en la UI de Flow Music
+                current_hrefs = (
+                    self._page.eval_on_selector_all(
+                        "a[href*='/song/']",
+                        "els => els.map(e => e.getAttribute('href')).filter(Boolean)",
+                    )
+                    or []
                 )
-            request.output_path.write_bytes(resp.body())
-        else:
-            raise FlowExecutionError(
-                "Tiempo de espera agotado esperando la pista en Google Flow Music."
-            )
+                for href in current_hrefs:
+                    if href not in baseline_song_hrefs:
+                        song_uuid = href.rstrip("/").split("/")[-1]
+                        if song_uuid and song_uuid not in baseline_uuids:
+                            cand_clip = f"https://media.flowmusic.app/clips/{song_uuid}.m4a"
+                            try:
+                                probe = self._context.request.get(cand_clip, timeout=15_000)
+                                if probe.ok and len(probe.body()) > 10_000:
+                                    new_audio_url = cand_clip
+                                    break
+                            except Exception:
+                                pass
+                if new_audio_url is not None:
+                    break
+
+                current_srcs = (
+                    self._page.eval_on_selector_all(
+                        "audio[src], audio source[src]",
+                        "els => els.map(e => e.getAttribute('src')).filter(Boolean)",
+                    )
+                    or []
+                )
+                for src in current_srcs:
+                    if src not in existing_audio_srcs and (
+                        src.startswith("http") or src.startswith("blob:")
+                    ):
+                        new_audio_url = src
+                        break
+                if new_audio_url is not None:
+                    break
+
+                dl_cand = self._find_first_locator(DOWNLOAD_BUTTON_SELECTORS, timeout_ms=800)
+                if dl_cand is not None:
+                    download_btn = dl_cand
+                    break
+                time.sleep(self._poll_interval)
+
+            request.output_path.parent.mkdir(parents=True, exist_ok=True)
+            if download_btn is not None:
+                with self._page.expect_download(timeout=30_000) as dl_info:
+                    download_btn.click()
+                dl_info.value.save_as(str(request.output_path))
+            elif new_audio_url is not None:
+                resp = self._context.request.get(new_audio_url, timeout=60_000)
+                if not resp.ok:
+                    raise FlowExecutionError(
+                        f"No se pudo descargar la pista de Flow Music ({resp.status})."
+                    )
+                request.output_path.write_bytes(resp.body())
+            else:
+                raise FlowExecutionError(
+                    "Tiempo de espera agotado esperando la pista en Google Flow Music."
+                )
+        finally:
+            try:
+                self._page.remove_listener("response", _on_music_response)
+            except Exception:
+                pass
 
         return FlowResult(
             output_path=request.output_path,

@@ -15,6 +15,7 @@ MUSIC_PROMPT_SELECTORS = (
 )
 
 MUSIC_SUBMIT_SELECTORS = (
+    "button[aria-label='Send message']",
     "button[aria-label*='send' i]",
     "button[aria-label*='enviar' i]",
     "button:has-text('arrow_forward')",

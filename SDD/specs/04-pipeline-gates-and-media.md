@@ -60,7 +60,7 @@ Consolidación aprobada del flujo completo:
   - Normalización de texto hablado y control de presupuesto de caracteres (`MAX_CREDITS_PER_SHORT` configurable).
   - Locución por escena con pool de keys ElevenLabs / fallback `edge-tts` (con sanitización de etiquetas SSML `<break .../>`), midiendo duración exacta con `ffprobe` -> `scene_durations.json` y concatenando `voiceover_master.mp3`.
   - SFX con caché local, librería compartida configurable (`--sfx-library-dir`) y cascada sobre todas las API keys disponibles de ElevenLabs; si la escena ya cuenta con un `.mp4` de Google Flow que incluye pista de audio nativa (y no se desactivó con `--no-clip-audio`), se omite la generación en ElevenLabs.
-  - Música instrumental generada mediante **Google Flow Music (`https://www.flowmusic.app/`)** con Playwright (eliminando por completo la dependencia de Vertex AI), convertida a MP3 320 kbps (`libmp3lame`) para uniformidad de formato (`music_lyria.mp3` por compatibilidad de montaje).
+  - Música instrumental generada mediante **Google Flow Music (`https://www.flowmusic.app/`)** con Playwright (capturando la línea base de `/song/<UUID>`, interceptando respuestas de red de audio y descargando `https://media.flowmusic.app/clips/<UUID>.m4a`), convertida a MP3 320 kbps (`libmp3lame`) para uniformidad de formato (`music_lyria.mp3` o `music_act_1..4.mp3`).
 - **Salidas:** `voiceover_master.mp3`, `scene_durations.json`, `sfx/<S_ID>_sfx.mp3`, `music_lyria.mp3`.
 
 ### Compuerta 5 — Subtítulos y Montaje Final
