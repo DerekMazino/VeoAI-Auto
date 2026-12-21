@@ -385,3 +385,27 @@ def test_sanitize_agent_prompt_and_gate3_replace_flag(tmp_path: Path) -> None:
     assert len(captured_reqs) == 1
     assert captured_reqs[0].replace_existing_assets is True
 
+
+def test_parse_agent_prompt_file_preserves_multiline_timestamps(tmp_path: Path) -> None:
+    txt = tmp_path / "Lista_Prompts_Animaciones_SH-127.txt"
+    txt.write_text(
+        "Generate each 8-second video animation listed below.\n\n"
+        "1. S_01_start_video:\n"
+        "Animate @S_01_start as a single continuous unbroken 8-second shot, no cuts:\n"
+        "[00:00-00:02] Slow push-in begins.\n"
+        "[00:02-00:05] Camera continues smoothly.\n"
+        "[00:05-00:08] Camera eases to a hold.\n",
+        encoding="utf-8",
+    )
+
+    _, items = parse_agent_prompt_file(txt, default_kind="video")
+    assert len(items) == 1
+    lines = items[0].prompt.splitlines()
+    assert len(lines) == 4
+    assert lines[0] == "Animate @S_01_start as a single continuous unbroken 8-second shot, no cuts:"
+    assert lines[1].startswith("[00:00-00:02]")
+    assert lines[2].startswith("[00:02-00:05]")
+    assert lines[3].startswith("[00:05-00:08]")
+    assert items[0].mentions == ["S_01_start"]
+    assert items[0].scene_id == "S_01"
+

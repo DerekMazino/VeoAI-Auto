@@ -76,7 +76,13 @@ def parse_agent_prompt_file(
         nonlocal current_name, current_lines
         if current_name is None:
             return
-        body = " ".join(line.strip() for line in current_lines if line.strip()).strip()
+        cleaned_lines = [line.strip() for line in current_lines if line.strip()]
+        if default_kind == "video" or any(
+            re.match(r"^\[\d{2}:\d{2}\s*-\s*\d{2}:\d{2}\]", ln) for ln in cleaned_lines
+        ):
+            body = "\n".join(cleaned_lines).strip()
+        else:
+            body = " ".join(cleaned_lines).strip()
         if body:
             kind = (
                 infer_reference_kind(current_name, default_kind="object")

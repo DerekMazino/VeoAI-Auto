@@ -23,11 +23,11 @@ _START_PROMPT_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _END_PROMPT_RE = re.compile(
-    r"(?:####|-\s*\*\*|\*\*|-)\s*Keyframe\s+Final(?:\s*/\s*End\s+Frame)?\s+Prompt[^\n]*\n+(.*?)(?=\n(?:\s*####|\s*-\s*\*\*(?:Motion|Ken\s+Burns)|\s*\*\*(?:Motion|Ken\s+Burns)|###\s*Escena|\s*---)|\Z)",
+    r"(?:####|-\s*\*\*|\*\*|-)\s*Keyframe\s+Final(?:\s*/\s*End\s+Frame)?\s+Prompt[^\n]*\n+(.*?)(?=\n(?:\s*####|\s*-\s*\*\*(?:Motion|Extend|Ken\s+Burns)|\s*\*\*(?:Motion|Extend|Ken\s+Burns)|###\s*Escena|\s*---)|\Z)",
     re.IGNORECASE | re.DOTALL,
 )
 _MOTION_PROMPT_RE = re.compile(
-    r"(?:####|-\s*\*\*|\*\*|-)\s*Motion\s+Prompt[^\n]*\n+(.*?)(?=\n(?:\s*####|\s*-\s*\*\*Ken\s+Burns|###\s*Escena|\s*---)|\Z)",
+    r"(?:####|-\s*\*\*|\*\*|-)\s*Motion\s+Prompt[^\n]*\n+(.*?)(?=\n(?:\s*####|\s*-\s*\*\*(?:Extend\s+Prompt|Ken\s+Burns)|\s*\*\*(?:Extend\s+Prompt|Ken\s+Burns)|###\s*Escena|\s*---)|\Z)",
     re.IGNORECASE | re.DOTALL,
 )
 _KEN_BURNS_RE = re.compile(

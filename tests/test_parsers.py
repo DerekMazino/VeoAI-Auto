@@ -90,3 +90,30 @@ Transición suave saliendo de la nave.
     assert scenes[1].flow_mode == "Start-to-End"
     assert scenes[1].end_prompt == "Astronauta sale al espacio"
 
+
+def test_parse_scene_keyframes_stops_motion_before_extend_prompt(tmp_path: Path) -> None:
+    md = tmp_path / "scene_keyframes_9x16.md"
+    md.write_text(
+        """### Escena S_01 (00:00 - 00:11)
+- **Modo Flow:** 1 Keyframe (Start-Only)
+- **Objetos vinculados (0 a n):** [PROP_01]
+- **Keyframe Inicial Prompt (9:16):**
+`Vertical 9:16 framing of reactor face --ar 9:16`
+- **Motion Prompt (Veo):**
+Single continuous unbroken shot, no cuts.
+[00:00-00:04] Slow push-in begins.
+[00:04-00:08] Camera eases to a hold.
+- **Extend Prompt (Vibes 5-10s):**
+`Gently settling into a steady atmospheric hold without reversing camera motion.`
+""",
+        encoding="utf-8",
+    )
+
+    scenes = parse_scene_keyframes(md)
+    assert len(scenes) == 1
+    assert scenes[0].motion_prompt is not None
+    assert "Extend Prompt" not in scenes[0].motion_prompt
+    assert "Gently settling" not in scenes[0].motion_prompt
+    assert "[00:00-00:04]" in scenes[0].motion_prompt
+    assert "[00:04-00:08]" in scenes[0].motion_prompt
+
